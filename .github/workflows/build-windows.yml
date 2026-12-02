@@ -99,8 +99,7 @@ jobs:
           head -8 smoke_out/probe_report_part1.txt
           grep -q "提交 ${SHORT}" smoke_out/probe_report_part1.txt
           grep -q "^P11 PASS" smoke_out/probe_report_part1.txt
-          test "$(wc -l < smoke_out/probe_report_part1.txt)" -le 200
-          test "$(wc -c < smoke_out/probe_report_part1.txt)" -le 16384
+          test "$(wc -c < smoke_out/probe_report_part1.txt)" -le 102400
           ./dist/amd_probe/amd_probe.exe --out smoke_out --part 1 > /dev/null
           # 没有 Alias 时也必须能给出报告而不是崩溃
           ./dist/amd_probe/amd_probe.exe --alias-dir no_such_dir --out smoke_none

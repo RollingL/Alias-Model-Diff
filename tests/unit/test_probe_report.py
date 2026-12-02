@@ -36,16 +36,17 @@ def test_wrap_line_keeps_all_content():
     assert "".join(p[3:] if i else p for i, p in enumerate(parts)) == text
     assert P.wrap_line("短") == ["短"]
     assert len(P.wrap_line("x" * 5000, max_parts=3)) == 3
+    assert P.DEFAULT_MAX_BYTES == 100 * 1024 and P.DEFAULT_MAX_LINES == 0          # 用户 2026-12-02 的决定
 
 
-@pytest.mark.parametrize("max_lines,max_bytes", [(200, 16384), (40, 16384), (200, 4096), (25, 3000)])
+@pytest.mark.parametrize("max_lines,max_bytes", [(0, 16384), (200, 16384), (40, 102400), (0, 4096), (25, 3000)])
 def test_paginate_budget(max_lines, max_bytes):
     body = _body(300)
     parts = P.paginate(HEADER, body, max_lines, max_bytes)
     assert len(parts) > 1
     seen = []
     for i, lines in enumerate(parts):
-        assert len(lines) <= max_lines
+        assert not max_lines or len(lines) <= max_lines
         assert sum(len(l.encode("utf-8")) + 2 for l in lines) <= max_bytes      # +2: 按 CRLF 计
         assert lines[0] == "=== 报告 段 %d/%d ===" % (i + 1, len(parts))
         assert lines[1:3] == HEADER[1:]
@@ -81,9 +82,9 @@ def test_build_body_order_and_caps():
     assert sum(1 for b in body if b[0] == 0) == 16
     assert sum(1 for b in body if b[0] == 1) == 2
     det = [b for b in body if b[0] == 2]
-    assert len(det) == 11 and det[0][2] == "[P02 FAIL 细节]"
-    assert sum(1 for b in body if b[0] == 3) == 13
-    assert sum(1 for b in body if b[0] == 9) == 20 + 18
+    assert len(det) == 31 and det[0][2] == "[P02 FAIL 细节]"
+    assert sum(1 for b in body if b[0] == 3) == 31
+    assert sum(1 for b in body if b[0] == 9) == 0
     lines = P.paginate(HEADER, body)[0]
     summary = [l for l in lines if l[:3] in P.CHECK_IDS]
     assert len(summary) == 15 and lines.index(summary[-1]) < lines.index("[P02 FAIL 细节]")

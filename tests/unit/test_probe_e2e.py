@@ -54,7 +54,7 @@ def test_full_run_report(full):
     parts = read_parts(out)
     assert parts
     for raw, lines in parts:
-        assert len(lines) <= 200 and len(raw) <= 16 * 1024
+        assert len(raw) <= 100 * 1024
         assert all(len(l.encode("utf-8")) <= 230 for l in lines)
     raw, lines = parts[0]
     assert lines[0].startswith("=== AMD-PROBE 报告 ") and "段 1/%d" % len(parts) in lines[0]

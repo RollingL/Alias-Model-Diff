@@ -11,7 +11,7 @@
 工作方式: 主进程本身不加载 Alias。每一组检查都在独立的子进程里运行（同一个
 程序加 --child 参数），所以某一项崩溃（包括 Alias 库内部崩溃）不会影响后面的
 检查，而且每个子进程都有一个干净的 Alias 场景。子进程把结果写成 JSON 放在
-输出目录里，主进程汇总成不超过 200 行、16 KB 的纯文本报告。
+输出目录里，主进程汇总成纯文本报告，每段不超过 100 KB（不限行数），超出时自动分段。
 """
 from __future__ import annotations
 
@@ -33,8 +33,8 @@ import time
 import traceback
 
 PROBE_VERSION = "0.1.0"
-DEFAULT_MAX_LINES = 200
-DEFAULT_MAX_BYTES = 16 * 1024
+DEFAULT_MAX_LINES = 0                 # 0 = 不限行数（2026-12-02 用户决定：只限制大小）
+DEFAULT_MAX_BYTES = 100 * 1024
 MAX_LINE_BYTES = 230
 DEFAULT_ROOT = r"C:\Program Files\Autodesk"
 CHECK_IDS = ["P%02d" % i for i in range(1, 16)]
@@ -484,7 +484,7 @@ def clip_line(text, max_bytes=MAX_LINE_BYTES):
     return cut.decode("utf-8", "ignore") + "…"
 
 
-def wrap_line(text, max_bytes=MAX_LINE_BYTES - 6, max_parts=8):
+def wrap_line(text, max_bytes=MAX_LINE_BYTES - 6, max_parts=40):
     """把很长的一行在逗号或空格处拆成几行（后续行前面加 "  ~"），不丢内容。"""
     text = str(text).replace("\r", " ").replace("\n", " ")
     out = []
@@ -504,7 +504,7 @@ def _nbytes(line):
 
 
 def paginate(header, body, max_lines=DEFAULT_MAX_LINES, max_bytes=DEFAULT_MAX_BYTES):
-    """把报告分成若干段，每段都不超过 max_lines 行、max_bytes 字节。
+    """把报告分成若干段，每段都不超过 max_bytes 字节；max_lines 大于 0 时还限制行数。
 
     header: 抬头行列表（每段都重复，第一行里的 {part} 会被替换成 "1/3"）。
     body:   [(优先级, 标签, 文本行)]，优先级数字小的排在前面，同级保持原顺序。
@@ -515,7 +515,7 @@ def paginate(header, body, max_lines=DEFAULT_MAX_LINES, max_bytes=DEFAULT_MAX_BY
     lines = [(tag, clip_line(text)) for _, (_, tag, text) in items]
     reserve_lines = len(header) + 2
     reserve_bytes = sum(_nbytes(h) for h in header) + 24 + 2 * (MAX_LINE_BYTES + 1)
-    room_lines = max_lines - reserve_lines
+    room_lines = max_lines - reserve_lines if max_lines and max_lines > 0 else float("inf")
     room_bytes = max_bytes - reserve_bytes
     if room_lines < 1 or room_bytes < MAX_LINE_BYTES:
         raise ValueError("报告预算太小，放不下抬头")
@@ -584,7 +584,7 @@ class Check(object):
             self.details.append(str(text))
 
 
-def build_body(checks, vred_lines, facts_cap=12, detail_cap=10):
+def build_body(checks, vred_lines, facts_cap=40, detail_cap=30):
     """把各项检查排成 [(优先级, 标签, 行)]。"""
     body = []
     body.append((0, "汇总", "[汇总] PASS=通过 WARN=有疑点 FAIL=失败 SKIP=未运行"))
@@ -596,7 +596,7 @@ def build_body(checks, vred_lines, facts_cap=12, detail_cap=10):
         if c.status in ("FAIL", "WARN") and c.details:
             body.append((2, c.cid + "细节", "[%s %s 细节]" % (c.cid, c.status)))
             for d in c.details[:detail_cap]:
-                for w in wrap_line("  " + d, max_parts=3):
+                for w in wrap_line("  " + d):
                     body.append((2, c.cid + "细节", w))
             for d in c.details[detail_cap:]:
                 body.append((9, c.cid + "补充", "  %s+ %s" % (c.cid, d)))
@@ -604,11 +604,8 @@ def build_body(checks, vred_lines, facts_cap=12, detail_cap=10):
         if c.facts:
             body.append((3, c.cid + "数据", "[%s %s]" % (c.cid, CHECK_TITLES[c.cid])))
             for f in c.facts[:facts_cap]:
-                ws = wrap_line("  " + f)
-                for w in ws[:3]:
+                for w in wrap_line("  " + f):
                     body.append((3, c.cid + "数据", w))
-                for w in ws[3:]:
-                    body.append((9, c.cid + "补充", "  %s+ %s" % (c.cid, w.strip())))
             for f in c.facts[facts_cap:]:
                 for w in wrap_line("  %s+ %s" % (c.cid, f)):
                     body.append((9, c.cid + "补充", w))
@@ -2226,6 +2223,7 @@ def load_json(path, default=None):
 
 def join_names(names, limit=14):
     names = list(names)
+    limit *= 6          # 报告上限放宽到 100 KB 之后，名单尽量列全
     s = ",".join(names[:limit])
     return s + (" …共%d个" % len(names) if len(names) > limit else "")
 
@@ -2701,7 +2699,7 @@ def main(argv=None):
     ap.add_argument("--product-key", default="966S1")
     ap.add_argument("--product-version", default="auto")
     ap.add_argument("--lic-extra", default="", help="set_license_information 的额外参数，逗号分隔（例如 NW,路径）")
-    ap.add_argument("--max-lines", type=int, default=DEFAULT_MAX_LINES)
+    ap.add_argument("--max-lines", type=int, default=DEFAULT_MAX_LINES, help="每段最多多少行，0 表示不限")
     ap.add_argument("--max-kb", type=int, default=DEFAULT_MAX_BYTES // 1024)
     ap.add_argument("--geom-count", type=int, default=2000, help="几何摘要最多抽多少个对象")
     ap.add_argument("--geom-budget", type=float, default=600.0, help="几何摘要的时间预算（秒）")
