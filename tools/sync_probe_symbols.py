@@ -118,6 +118,9 @@ def expected_probe_text():
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
+    for stream in (sys.stdout, sys.stderr):      # 英文版 Windows 的控制台打印不了中文时不要崩溃
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
     old, new = expected_probe_text()
     if "--check" in argv:
         if old != new:
