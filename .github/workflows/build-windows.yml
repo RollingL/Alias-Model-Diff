@@ -1,6 +1,6 @@
 # 打包部署机上用的程序（目前只有 M0 探针 amd_probe.exe）。
 # Python 版本必须和部署机上 alias_api_om.pyd 对应的版本一致（由 probe_00_env.bat 的结果确定）。
-# 两种触发方式：
+# 两种触发方式:
 #   1. 手动触发（Actions 页面的 Run workflow，或 API），Python 版本作为输入参数；不填就用 environment.yml 里的版本。
 #   2. 推送时改动了 environment.yml 或本文件：自动按 environment.yml 里的 Python 版本打一次包。
 name: build-windows

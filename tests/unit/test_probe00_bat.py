@@ -60,7 +60,7 @@ def test_bat_runs_and_stays_within_40_lines(tmp_path):
     assert any(l.startswith("OPENMODEL:") and "open_model.py" in l for l in lines), report
     assert any(l.startswith("LICLINE:") and "966S1" in l for l in lines), report
     assert any(l.startswith("PYEXE:") and "python.exe" in l for l in lines), report
-    assert any(l.startswith("PYDLL:") for l in lines), report
+    assert any(l.startswith("PYDLL:") and "needs:" not in l for l in lines), report
     assert any(l.startswith("STUBS:") and "__init__.pyi" in l for l in lines), report
     assert any(l.startswith("ALIASEXE:") and "Alias.exe" in l for l in lines), report
     assert any(l.startswith("PYAPIDIR:") and "python_api" in l for l in lines), report

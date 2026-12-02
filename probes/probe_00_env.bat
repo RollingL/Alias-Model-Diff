@@ -99,7 +99,8 @@ for /f "usebackq delims=" %%P in ("%HITS%") do (
   if !CNT! EQU 1 set "FIRST=%%P"
   if !CNT! LEQ %2 (
     set "EXTRA="
-    if /i "!TAG:~0,3!"=="PYD" call :pyver "%%P"
+    if /i "!TAG!"=="PYD" call :pyver "%%P"
+    if /i "!TAG!"=="PYD_ANY" call :pyver "%%P"
     echo %1: "%%P" %%~zP bytes!EXTRA!
   )
 )
@@ -111,8 +112,8 @@ rem ---------------------------------------------------------------------------
 :samedir
 rem Python files sitting in the same folder as the first alias_api_om pyd.
 set "SD="
-for /f "delims=" %%F in ('dir /b /a-d "%~dp1python*.dll" "%~dp1python*.exe" 2^>nul') do set "SD=!SD! %%F"
-if defined SD echo PYD_DIR_HAS:!SD:~0,200!
+for /f "delims=" %%F in ('dir /b /a-d "%~dp1python*.exe" "%~dp1python*.dll" 2^>nul') do set "SD=!SD! %%F"
+if defined SD echo PYD_DIR_HAS:!SD:~0,300!
 if not defined SD echo PYD_DIR_HAS: no python dll or exe next to the pyd
 goto :eof
 
