@@ -2716,10 +2716,20 @@ def main(argv=None):
     args = ap.parse_args(argv)
     args.out = os.path.abspath(args.out)
     os.makedirs(args.out, exist_ok=True)
+    utf8_console = False
+    if os.name == "nt" and not args.child:      # 让非中文版 Windows 的控制台也能显示中文
+        try:
+            import ctypes
+            utf8_console = bool(ctypes.windll.kernel32.SetConsoleOutputCP(65001))
+        except Exception:
+            pass
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             try:
-                stream.reconfigure(errors="replace")
+                if utf8_console and stream.isatty():
+                    stream.reconfigure(encoding="utf-8", errors="replace")
+                else:
+                    stream.reconfigure(errors="replace")
             except Exception:
                 pass
     if args.child:
