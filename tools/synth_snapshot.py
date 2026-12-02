@@ -365,8 +365,8 @@ def s17(new, rng):
     new.remove(root)
     n.name = "door_inner"
     _find(new, "misc")[0].children.append(n)
-    return [_row("part_B/part_B_srf_%d" % i, "misc/door_inner/part_B_srf_%d" % i, flags=["REPARENTED"],
-                 note="零件组 part_B 改名为 door_inner 并移到 misc 下；零件标记应跟着迁移") for i in range(5)]
+    return [_row("part_B/part_B_srf_%d" % i, "misc/door_inner/part_B_srf_%d" % i,
+                 note="零件组 part_B 改名为 door_inner 并移到 misc 下（换父组的是这个组，曲面仍在原来的组里）；零件标记应跟着迁移") for i in range(5)]
 
 
 def s19(new, rng):

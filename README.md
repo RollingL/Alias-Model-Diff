@@ -29,6 +29,14 @@
 | `src/amd/model/snapshot.py` | 快照数据结构（节点、曲面、裁剪曲线、细分曲面）和统一约定 |
 | `src/amd/model/store.py` | 快照的 SQLite 读写 |
 | `src/amd/geom/fingerprint.py` | 精确指纹（世界 / 局部）和包围盒 |
+| `src/amd/geom/nurbs_ref.py` | 纯 Python 的 NURBS 参考求值（用来验证，不追求速度） |
+| `src/amd/geom/bound.py` | 结构相同时的控制点位移上界（保守判断“变化不超过阈值”） |
+| `src/amd/config.py` | 配置的默认值、校验和哈希 |
+| `src/amd/cache/cache.py` | 缓存键和缓存目录 |
+| `src/amd/diff/result.py` | 差异结果的数据结构和 JSON 存取 |
+| `src/amd/diff/classify.py` | 已配对对象的快速分类（需要采样比较的部分留待后续） |
+| `src/amd/parts/parts.py` | 零件定义和新旧版本间的零件迁移 |
+| `src/amd/export/plan.py` | 导出计划（选哪些对象、导出后如何核对），不含真正写文件 |
 | `tools/synth_snapshot.py` | 不需要 Alias 就能生成 S01–S23 的合成快照和标准答案 |
 
 ## 开发往返流程
