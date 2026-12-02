@@ -21,7 +21,15 @@
 | [docs/部署机操作说明.md](docs/部署机操作说明.md) | 在部署机上一步一步怎么做、贴回什么 |
 | [docs/api_notes.md](docs/api_notes.md) | 用到的每个 Alias API：签名、文档来源、是否已被探针确认 |
 
-`src/amd/` 下面的模块目前都是空壳，等探针结果回来后再按里程碑逐步实现。
+`src/amd/` 里已经实现的是不依赖 Alias 未知行为的几块，其余模块还是空壳，等探针结果回来后再按里程碑实现：
+
+| 模块 | 作用 |
+|---|---|
+| `src/amd/textreport.py` | 回传文本报告：每段不超过 100 KB，按优先级排序、自动分段 |
+| `src/amd/model/snapshot.py` | 快照数据结构（节点、曲面、裁剪曲线、细分曲面）和统一约定 |
+| `src/amd/model/store.py` | 快照的 SQLite 读写 |
+| `src/amd/geom/fingerprint.py` | 精确指纹（世界 / 局部）和包围盒 |
+| `tools/synth_snapshot.py` | 不需要 Alias 就能生成 S01–S23 的合成快照和标准答案 |
 
 ## 开发往返流程
 
@@ -36,6 +44,7 @@
 python -m pip install pytest
 python -m pytest                              # 全部单元测试，不需要 Alias
 python tools/sync_probe_symbols.py            # 改了 docs/api_notes.md 之后必须运行
+python tools/synth_snapshot.py --out synth_out   # 生成全部合成测试场景（旧快照、新快照、标准答案）
 ```
 
 没有 Alias 时，可以用假的 `alias_api_om` 把探针流程完整跑一遍（只验证流程和报告格式，不代表真实接口的行为）：

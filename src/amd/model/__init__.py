@@ -1,1 +1,1 @@
-"""model 包（占位，里程碑 M1–M6 实现；见 docs/开发方案.md）。"""
+"""快照数据结构（snapshot）和 SQLite 读写（store）。"""
