@@ -22,7 +22,7 @@ def test_bat_is_ascii_and_harmless(name):
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="只能在 Windows 上运行 .bat")
-def test_bat_runs_and_stays_within_40_lines(tmp_path):
+def test_bat_runs_on_fake_install(tmp_path):
     root = tmp_path / "Autodesk"
     bind = root / "AliasAutoStudio2027.1" / "bin"
     api = root / "AliasAutoStudio2027.1" / "ODS" / "Common" / "python_api"
@@ -37,7 +37,7 @@ def test_bat_runs_and_stays_within_40_lines(tmp_path):
     (api / "examples" / "open_model.py").write_text(
         "import alias_api_om as om\nom.set_license_information('966S1', '2027.0.0.F')\nom.initialize_universe()\n")
     (api / "stubs" / "alias_api_om" / "__init__.pyi").write_text("x")
-    for i in range(30):          # 很多干扰项：验证 40 行上限
+    for i in range(30):          # 很多干扰项：每类只列前几个，报告不会无限变长
         (bind / ("python3%02d.dll" % i)).write_bytes(b"x")
         (bind / ("alias_api_extra%d.pyd" % i)).write_bytes(b"x")
     work = tmp_path / "usb"
@@ -51,7 +51,7 @@ def test_bat_runs_and_stays_within_40_lines(tmp_path):
     assert r.returncode == 0, out
     report = (work / "probe_00_report.txt").read_bytes().decode("mbcs", "replace")
     lines = report.splitlines()
-    assert 10 <= len(lines) <= 40, report
+    assert 10 <= len(lines) <= 400 and len(report.encode("utf-8")) < 100 * 1024, report
     assert lines[0] == "=== AMD probe_00 v1 ===", report
     pyd = [l for l in lines if l.startswith("PYD:")]
     assert len(pyd) == 1 and "alias_api_om.pyd" in pyd[0] and pyd[0].rstrip().endswith("needs: python311.dll"), report

@@ -15,7 +15,7 @@
 
 | 文件 | 作用 |
 |---|---|
-| [probes/probe_00_env.bat](probes/probe_00_env.bat) | 不需要 Python。查出 Alias 用的 Python 版本和相关文件位置，输出不超过 40 行 |
+| [probes/probe_00_env.bat](probes/probe_00_env.bat) | 不需要 Python。查出 Alias 用的 Python 版本和相关文件位置，输出通常只有二三十行 |
 | [probes/amd_probe.py](probes/amd_probe.py) | 探针本体（P01–P15），只用标准库和 `alias_api_om`；由 GitHub Actions 打包成 `amd_probe.exe` |
 | [probes/run_probe.bat](probes/run_probe.bat) | 部署机上的启动入口：把 .wire 文件拖上去即可 |
 | [docs/部署机操作说明.md](docs/部署机操作说明.md) | 在部署机上一步一步怎么做、贴回什么 |

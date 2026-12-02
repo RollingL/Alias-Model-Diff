@@ -3,13 +3,13 @@ rem ============================================================================
 rem  probe_00_env.bat - Alias Model Diff, milestone M0, step 1.
 rem  Needs no Python. Only reads file names under the Autodesk folder; it does
 rem  not change anything and does not use the network.
-rem  Result: probe_00_report.txt next to this file (40 lines at most).
+rem  Result: probe_00_report.txt next to this file (usually 20-60 lines).
 rem  Text is ASCII only on purpose, so it works with any Windows code page.
 rem ============================================================================
 setlocal EnableExtensions EnableDelayedExpansion
 set "ROOT=C:\Program Files\Autodesk"
 if defined AMD_ROOT set "ROOT=%AMD_ROOT%"
-set "MAXLINES=40"
+set "MAXLINES=400"
 set "OUT=%~dp0probe_00_report.txt"
 set "W=%TEMP%\amd_p00_%RANDOM%"
 set "LIST=%W%_files.txt"
@@ -65,25 +65,25 @@ echo ROOT: "%ROOT%" contains:!TOPS:~0,200!
 
 set "SRC=%LIST%"
 set "RX=\\alias_api_om.*\.pyd$"
-call :find PYD 4
+call :find PYD 8
 if defined FIRST call :samedir "!FIRST!"
 set "RX=\\alias_api.*\.pyd$"
-call :find PYD_ANY 2
+call :find PYD_ANY 6
 set "RX=\\pythonw*[0-9.]*\.exe$"
-call :find PYEXE 3
+call :find PYEXE 10
 set "RX=\\python3[0-9]*\.dll$"
-call :find PYDLL 3
+call :find PYDLL 10
 set "RX=\\open_model\.py$"
-call :find OPENMODEL 2
+call :find OPENMODEL 4
 if defined FIRST call :lic "!FIRST!"
 set "RX=\\alias_api_om\\__init__\.pyi$"
-call :find STUBS 2
+call :find STUBS 4
 set "RX=\\Alias\.exe$"
-call :find ALIASEXE 2
+call :find ALIASEXE 4
 if defined FIRST call :ver "!FIRST!"
 set "SRC=%DIRS%"
 set "RX=\\python_api$"
-call :find PYAPIDIR 2
+call :find PYAPIDIR 4
 echo === end ===
 goto :eof
 
@@ -133,7 +133,7 @@ rem Show how the bundled example passes the license information.
 set /a LN=0
 for /f "usebackq delims=" %%L in (`findstr /n /i "set_license_information product_key product_version" "%~1" 2^>nul`) do (
   set /a LN+=1
-  if !LN! LEQ 3 echo LICLINE: %%L
+  if !LN! LEQ 8 echo LICLINE: %%L
 )
 if !LN! EQU 0 echo LICLINE: no set_license_information line in open_model.py
 goto :eof
