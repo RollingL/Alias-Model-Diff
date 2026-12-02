@@ -1,0 +1,129 @@
+# 手动触发：按指定的 Python 版本打包部署机上用的程序（目前只有 M0 探针 amd_probe.exe）。
+# Python 版本必须和部署机上 alias_api_om.pyd 对应的版本一致（由 probe_00_env.bat 的结果确定）。
+name: build-windows
+run-name: build-windows py${{ inputs.python_version }} @ ${{ github.ref_name }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      python_version:
+        description: "Python 版本，要与部署机的 alias_api_om 一致（例如 3.11）"
+        required: true
+        default: "3.11"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash -el {0}
+    env:
+      PYVER: ${{ inputs.python_version }}
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: 生成本次构建用的 conda 环境文件（把 Python 版本换成输入的版本）
+        shell: bash
+        run: |
+          case "$PYVER" in 3.[0-9]|3.[0-9][0-9]) ;; *) echo "python_version 应该是 3.11 这样的写法，收到: $PYVER"; exit 1;; esac
+          sed -E "s/^(  - python=)[0-9.]+.*/\1${PYVER}/" environment.yml > build_env.yml
+          grep -q "python=${PYVER}$" build_env.yml
+          cat build_env.yml
+
+      - uses: conda-incubator/setup-miniconda@v3
+        with:
+          miniforge-version: latest
+          channels: conda-forge
+          conda-remove-defaults: "true"
+          environment-file: build_env.yml
+          activate-environment: amd
+
+      - name: 环境信息
+        run: |
+          python -V
+          python -c "import sys, struct; print(sys.executable, struct.calcsize('P') * 8, 'bit')"
+          python -c "import sys; v='%d.%d' % sys.version_info[:2]; assert v == '${PYVER}', v"
+          pyinstaller --version
+
+      - name: 单元测试
+        run: |
+          python tools/sync_probe_symbols.py --check
+          python -m pytest -ra
+
+      - name: 把提交号和构建时间写进程序
+        run: |
+          SHORT=$(git rev-parse --short=10 HEAD)
+          NOW=$(date -u +%Y-%m-%dT%H:%MZ)
+          printf 'GIT_COMMIT = "%s"\nBUILD_TIME = "%s py%s"\n' "$SHORT" "$NOW" "$PYVER" > probes/amd_probe_buildinfo.py
+          cat probes/amd_probe_buildinfo.py
+          echo "SHORT=$SHORT" >> "$GITHUB_ENV"
+
+      - name: PyInstaller 打包 amd_probe.exe（onedir；不打包 alias_api_om）
+        run: |
+          # alias_api_om 是运行时从 Alias 安装目录加载的 C 扩展，它可能用到一些探针自己没用到的
+          # 标准库模块，所以把常用的标准库模块也一起带上。
+          HIDDEN=""
+          for m in amd_probe_buildinfo enum typing types inspect dataclasses pathlib functools numbers datetime \
+                   decimal fractions uuid logging threading asyncio concurrent.futures weakref copy pickle \
+                   ctypes queue collections.abc abc contextlib itertools operator warnings array string \
+                   textwrap shutil tempfile glob fnmatch csv io codecs locale signal atexit gc; do
+            HIDDEN="$HIDDEN --hidden-import $m"
+          done
+          pyinstaller --noconfirm --clean --onedir --console --name amd_probe \
+            --paths probes --exclude-module alias_api_om $HIDDEN probes/amd_probe.py
+          ls dist/amd_probe | head -30
+
+      - name: 冒烟测试（用假的 alias_api_om 跑通整个流程）
+        run: |
+          python tests/fakes/fake_alias_api_om.py smoke_demo.wire 30
+          ./dist/amd_probe/amd_probe.exe --fake-module tests/fakes/fake_alias_api_om.py --real-wire smoke_demo.wire --out smoke_out
+          head -8 smoke_out/probe_report_part1.txt
+          grep -q "提交 ${SHORT}" smoke_out/probe_report_part1.txt
+          grep -q "^P11 PASS" smoke_out/probe_report_part1.txt
+          test "$(wc -l < smoke_out/probe_report_part1.txt)" -le 200
+          test "$(wc -c < smoke_out/probe_report_part1.txt)" -le 16384
+          ./dist/amd_probe/amd_probe.exe --out smoke_out --part 1 > /dev/null
+          # 没有 Alias 时也必须能给出报告而不是崩溃
+          ./dist/amd_probe/amd_probe.exe --alias-dir no_such_dir --out smoke_none
+          grep -q "^P01 FAIL" smoke_none/probe_report_part1.txt
+
+      - name: 冒烟测试 run_probe.bat（双击入口）
+        shell: cmd
+        env:
+          AMD_NO_PAUSE: "1"
+          AMD_OUT: ${{ github.workspace }}\smoke_bat
+        run: |
+          mkdir stage_bat
+          xcopy /e /i /q dist\amd_probe stage_bat\amd_probe >nul
+          copy probes\run_probe.bat stage_bat\ >nul
+          call stage_bat\run_probe.bat smoke_demo.wire
+          if not exist smoke_bat\probe_report_part1.txt exit /b 1
+          findstr /b /c:"P01 FAIL" smoke_bat\probe_report_part1.txt
+
+      - name: 整理要拷到部署机的文件夹
+        run: |
+          NAME="AliasModelDiff-probe-${SHORT}-py${PYVER}-win64"
+          mkdir -p "stage/$NAME"
+          cp -r dist/amd_probe "stage/$NAME/amd_probe"
+          cp probes/probe_00_env.bat probes/run_probe.bat "stage/$NAME/"
+          mkdir -p "stage/$NAME/script_fallback"
+          cp probes/amd_probe.py probes/amd_probe_buildinfo.py "stage/$NAME/script_fallback/"
+          # 操作说明：文件名用英文（避免解压时中文文件名乱码），内容是带 BOM 的 UTF-8，记事本可以直接打开
+          printf '\xef\xbb\xbf' > "stage/$NAME/READ_ME_FIRST.txt"
+          sed 's/$/\r/' "docs/部署机操作说明.md" >> "stage/$NAME/READ_ME_FIRST.txt"
+          printf 'commit=%s\npython=%s\nbuilt=%s\n' "$SHORT" "$PYVER" "$(date -u +%Y-%m-%dT%H:%MZ)" > "stage/$NAME/BUILD_INFO.txt"
+          echo "NAME=$NAME" >> "$GITHUB_ENV"
+          du -sh "stage/$NAME"
+
+      - name: 上传构建产物（下载下来就是一个 zip）
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.NAME }}
+          path: stage
+          if-no-files-found: error
+          retention-days: 30

@@ -1,0 +1,64 @@
+# Alias Model Diff
+
+离线运行的 Alias `.wire` 文件差异检测工具：比较同一个模型的两个版本，找出哪些曲面被新增、删除、移动或修改，
+并把有变化的部分导出成新的 `.wire` 文件供 VRED 使用。
+
+- 运行环境：离线的 Windows 11 部署机，Alias AutoStudio 2027.1（官方默认路径安装）。
+- 读写 `.wire` 用 Alias 自带的 OpenModel Python 模块 `alias_api_om`。
+- **软件运行时没有任何网络访问，也没有任何 AI 功能。**
+- 完整设计见 [docs/开发方案.md](docs/开发方案.md)。
+
+## 当前进度：里程碑 M0（探针）
+
+开发机上没有 Alias，所以第一步是做两个“探针”拿到部署机上运行，把方案里的未知项（Python 版本、许可证、
+数据约定、性能等）一次查清楚：
+
+| 文件 | 作用 |
+|---|---|
+| [probes/probe_00_env.bat](probes/probe_00_env.bat) | 不需要 Python。查出 Alias 用的 Python 版本和相关文件位置，输出不超过 40 行 |
+| [probes/amd_probe.py](probes/amd_probe.py) | 探针本体（P01–P15），只用标准库和 `alias_api_om`；由 GitHub Actions 打包成 `amd_probe.exe` |
+| [probes/run_probe.bat](probes/run_probe.bat) | 部署机上的启动入口：把 .wire 文件拖上去即可 |
+| [docs/部署机操作说明.md](docs/部署机操作说明.md) | 在部署机上一步一步怎么做、贴回什么 |
+| [docs/api_notes.md](docs/api_notes.md) | 用到的每个 Alias API：签名、文档来源、是否已被探针确认 |
+
+`src/amd/` 下面的模块目前都是空壳，等探针结果回来后再按里程碑逐步实现。
+
+## 开发往返流程
+
+1. 在开发机写代码，推送到 GitHub；`ci.yml` 在 macOS 和 Windows 上跑单元测试。
+2. 手动触发 `build-windows.yml`（参数是 Python 版本），得到一个 zip 构建产物。
+3. 下载 zip，用 U 盘拷到部署机运行。
+4. 把部署机输出的**纯文本报告**（每段不超过 200 行、16 KB）贴回开发会话。
+
+## 本地开发
+
+```bash
+python -m pip install pytest
+python -m pytest                              # 全部单元测试，不需要 Alias
+python tools/sync_probe_symbols.py            # 改了 docs/api_notes.md 之后必须运行
+```
+
+没有 Alias 时，可以用假的 `alias_api_om` 把探针流程完整跑一遍（只验证流程和报告格式，不代表真实接口的行为）：
+
+```bash
+python tests/fakes/fake_alias_api_om.py /tmp/demo.wire 40
+python probes/amd_probe.py --fake-module tests/fakes/fake_alias_api_om.py --real-wire /tmp/demo.wire --out /tmp/probe_out
+```
+
+## 仓库规则
+
+- **不提交任何 `.wire` 文件或真实模型数据**（`.gitignore` 和单元测试都会拦截）。
+- **不提交部署机报告的原文**（里面有节点名称和坐标）；文档里只记录结论。
+- 查 Alias API 以 Autodesk 官方文档为准，用到的每个接口都先登记到 `docs/api_notes.md`，不凭名字猜接口。
+- 探针和提取、导出部分只用标准库加 `alias_api_om`，兼容 Python 3.9 及以上。
+
+## 目录
+
+```
+docs/        开发方案、API 笔记、部署机操作说明
+probes/      M0 探针
+src/amd/     正式程序（按开发方案第 5 节划分模块，目前是空壳）
+tests/       单元测试；tests/fakes 里是假的 alias_api_om
+tools/       开发辅助脚本
+.github/     CI 和 Windows 构建流程
+```

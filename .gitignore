@@ -1,0 +1,31 @@
+# 模型数据和部署机输出：永远不提交
+*.wire
+*.wire.*
+*.iges
+*.igs
+*.step
+*.stp
+*.catpart
+probe_out/
+probe_out*/
+probe_00_report.txt
+probe_report*.txt
+selftest_report*.txt
+diag_report*.txt
+out/
+# 构建产物
+dist/
+build/
+*.spec
+*.zip
+probes/amd_probe_buildinfo.py
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+# 系统
+.DS_Store
+Thumbs.db

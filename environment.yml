@@ -1,0 +1,9 @@
+# conda 环境。Python 版本要和部署机上 alias_api_om.pyd 对应的版本一致（未知项 U1），
+# M0 探针确认后把下面的 python 版本固定下来。计算和界面用的依赖在 M2 以后再加。
+name: amd
+channels:
+  - conda-forge
+dependencies:
+  - python=3.11   # 占位，等 probe_00 的结果
+  - pyinstaller
+  - pytest
