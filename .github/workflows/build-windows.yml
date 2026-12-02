@@ -1,15 +1,22 @@
-# 手动触发：按指定的 Python 版本打包部署机上用的程序（目前只有 M0 探针 amd_probe.exe）。
+# 打包部署机上用的程序（目前只有 M0 探针 amd_probe.exe）。
 # Python 版本必须和部署机上 alias_api_om.pyd 对应的版本一致（由 probe_00_env.bat 的结果确定）。
+# 两种触发方式：
+#   1. 手动触发（Actions 页面的 Run workflow，或 API），Python 版本作为输入参数；不填就用 environment.yml 里的版本。
+#   2. 推送时改动了 environment.yml 或本文件：自动按 environment.yml 里的 Python 版本打一次包。
 name: build-windows
-run-name: build-windows py${{ inputs.python_version }} @ ${{ github.ref_name }}
+run-name: build-windows py${{ inputs.python_version || '(environment.yml)' }} @ ${{ github.ref_name }}
 
 on:
   workflow_dispatch:
     inputs:
       python_version:
-        description: "Python 版本，要与部署机的 alias_api_om 一致（例如 3.11）"
-        required: true
-        default: "3.11"
+        description: "Python 版本，要与部署机的 alias_api_om 一致（例如 3.11）；留空则用 environment.yml 里的版本"
+        required: false
+        default: ""
+  push:
+    paths:
+      - environment.yml
+      - .github/workflows/build-windows.yml
 
 permissions:
   contents: read
@@ -22,7 +29,7 @@ jobs:
       run:
         shell: bash -el {0}
     env:
-      PYVER: ${{ inputs.python_version }}
+      PYVER_INPUT: ${{ inputs.python_version }}
       PYTHONUTF8: "1"
     steps:
       - uses: actions/checkout@v5
@@ -30,7 +37,10 @@ jobs:
       - name: 生成本次构建用的 conda 环境文件（把 Python 版本换成输入的版本）
         shell: bash
         run: |
+          PYVER="$PYVER_INPUT"
+          if [ -z "$PYVER" ]; then PYVER=$(sed -nE 's/^  - python=([0-9]+\.[0-9]+).*/\1/p' environment.yml); fi
           case "$PYVER" in 3.[0-9]|3.[0-9][0-9]) ;; *) echo "python_version 应该是 3.11 这样的写法，收到: $PYVER"; exit 1;; esac
+          echo "PYVER=$PYVER" >> "$GITHUB_ENV"
           sed -E "s/^(  - python=)[0-9.]+.*/\1${PYVER}/" environment.yml > build_env.yml
           grep -q "python=${PYVER}$" build_env.yml
           cat build_env.yml
