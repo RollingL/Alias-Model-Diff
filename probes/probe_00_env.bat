@@ -64,12 +64,15 @@ for /f "delims=" %%D in ('dir /b /ad "%ROOT%" 2^>nul') do set "TOPS=!TOPS! [%%D]
 echo ROOT: "%ROOT%" contains:!TOPS:~0,200!
 
 set "SRC=%LIST%"
+set "RX=\\alias_api_om.*\.pyd$"
+call :find PYD 4
+if defined FIRST call :samedir "!FIRST!"
 set "RX=\\alias_api.*\.pyd$"
-call :find PYD 6
+call :find PYD_ANY 2
 set "RX=\\pythonw*[0-9.]*\.exe$"
-call :find PYEXE 4
+call :find PYEXE 3
 set "RX=\\python3[0-9]*\.dll$"
-call :find PYDLL 4
+call :find PYDLL 3
 set "RX=\\open_model\.py$"
 call :find OPENMODEL 2
 if defined FIRST call :lic "!FIRST!"
@@ -89,18 +92,28 @@ rem ---------------------------------------------------------------------------
 rem %1 = tag, %2 = how many to show. Uses RX (findstr regex) and SRC (list file).
 set /a CNT=0
 set "FIRST="
+set "TAG=%1"
 findstr /i /r /c:"%RX%" "%SRC%" > "%HITS%" 2>nul
 for /f "usebackq delims=" %%P in ("%HITS%") do (
   set /a CNT+=1
   if !CNT! EQU 1 set "FIRST=%%P"
   if !CNT! LEQ %2 (
     set "EXTRA="
-    if /i "%1"=="PYD" call :pyver "%%P"
+    if /i "!TAG:~0,3!"=="PYD" call :pyver "%%P"
     echo %1: "%%P" %%~zP bytes!EXTRA!
   )
 )
 if !CNT! EQU 0 echo %1: none found
 if !CNT! GTR %2 echo %1: !CNT! found in total, first %2 shown
+goto :eof
+
+rem ---------------------------------------------------------------------------
+:samedir
+rem Python files sitting in the same folder as the first alias_api_om pyd.
+set "SD="
+for /f "delims=" %%F in ('dir /b /a-d "%~dp1python*.dll" "%~dp1python*.exe" 2^>nul') do set "SD=!SD! %%F"
+if defined SD echo PYD_DIR_HAS:!SD:~0,200!
+if not defined SD echo PYD_DIR_HAS: no python dll or exe next to the pyd
 goto :eof
 
 rem ---------------------------------------------------------------------------

@@ -54,8 +54,9 @@ def test_bat_runs_and_stays_within_40_lines(tmp_path):
     assert 10 <= len(lines) <= 40, report
     assert lines[0] == "=== AMD probe_00 v1 ===", report
     pyd = [l for l in lines if l.startswith("PYD:")]
-    assert any("alias_api_om.pyd" in l and "python311.dll" in l for l in pyd), report
-    assert any(l.startswith("PYD:") and "found in total" in l for l in lines), report
+    assert len(pyd) == 1 and "alias_api_om.pyd" in pyd[0] and pyd[0].rstrip().endswith("needs: python311.dll"), report
+    assert any(l.startswith("PYD_DIR_HAS:") and " python311.dll" in l and " python.exe" in l for l in lines), report
+    assert any(l.startswith("PYD_ANY:") and "found in total" in l for l in lines), report
     assert any(l.startswith("OPENMODEL:") and "open_model.py" in l for l in lines), report
     assert any(l.startswith("LICLINE:") and "966S1" in l for l in lines), report
     assert any(l.startswith("PYEXE:") and "python.exe" in l for l in lines), report
