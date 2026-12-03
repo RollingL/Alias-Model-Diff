@@ -32,7 +32,7 @@ import sys
 import time
 import traceback
 
-PROBE_VERSION = "0.1.0"
+PROBE_VERSION = "0.1.1"
 DEFAULT_MAX_LINES = 0                 # 0 = 不限行数（2026-12-02 用户决定：只限制大小）
 DEFAULT_MAX_BYTES = 100 * 1024
 MAX_LINE_BYTES = 230
@@ -2246,7 +2246,16 @@ def orchestrate(args):
         errs(c, env, [])
         c.detail("Python=%s pyd候选=%s" % (env.get("python"), env.get("found", {}).get("pyds")))
         c.detail("如果是 Python 版本不匹配: 把这份报告贴回，由开发会话按正确版本重新打包")
+    try:
+        R["stub_paths"] = write_stub_parts(args, env.get("found", {}))
+    except Exception as e:
+        R["stub_paths"] = []
+        c.fact("存根精简版写出失败: %s" % short_tb(e))
+    if R["stub_paths"]:
+        c.fact("接口存根精简版: 共 %d 段 (stubs_part1.txt …)，请和报告一起贴回" % len(R["stub_paths"]))
     else:
+        c.fact("接口存根: 没有找到 alias_api_om 的 .pyi 文件")
+    if env.get("import_ok"):
         m = env.get("miss", {})
         n_req = len(m.get("必需", []))
         c.set("PASS" if not n_req and not env.get("sig_diff") else "WARN",
@@ -2293,6 +2302,8 @@ def orchestrate(args):
         cands = []
         if args.product_version != "auto":
             cands.append([args.product_key, args.product_version])
+        if os.environ.get("ALIAS_PRODUCT_KEY") and os.environ.get("ALIAS_PRODUCT_VERSION"):
+            cands.append([os.environ["ALIAS_PRODUCT_KEY"], os.environ["ALIAS_PRODUCT_VERSION"]])
         for kv in env.get("lic_candidates", []) + [[args.product_key, "2027.0.0.F"], [args.product_key, "2027.1.0.F"],
                                                     [args.product_key, "2027.0.0.0.F"]]:
             if kv not in cands:
@@ -2671,6 +2682,65 @@ def make_header(args, R, checks):
     ]
 
 
+def compact_stubs(text):
+    """把 .pyi 存根压缩成只剩类名和函数签名的文本（去掉文档字符串、空行和占位语句）。"""
+    out, in_doc = [], False
+    for ln in text.splitlines():
+        st = ln.strip()
+        if in_doc:
+            if '"""' in st:
+                in_doc = False
+            continue
+        if st.startswith('"""') or st.startswith('r"""'):
+            if '"""' not in st[st.index('"""') + 3:]:
+                in_doc = True
+            continue
+        if not st or st in ("...", "pass") or st.startswith("#"):
+            continue
+        st = st.replace("@typing.overload", "@overload")
+        if st.endswith(": ..."):
+            st = st[:-5]
+        out.append(" " * ((len(ln) - len(ln.lstrip())) // 4) + st)
+    return out
+
+
+def write_stub_parts(args, found):
+    """把 Alias 自带的接口存根（精简后）和 open_model.py 示例写成若干段文本，返回文件路径列表。"""
+    lines = []
+    for path in found.get("open_model", [])[:1]:
+        lines.append("##### example: %s" % path)
+        lines += [ln.rstrip() for ln in read_text(path).splitlines() if ln.strip()]
+    for d in found.get("stubs", [])[:1]:
+        for fn in sorted(os.listdir(d)):
+            if fn.lower().endswith(".pyi"):
+                lines.append("##### stubs: %s" % os.path.join(d, fn))
+                lines += compact_stubs(read_text(os.path.join(d, fn)))
+    for old in os.listdir(args.out):
+        if old.startswith("stubs_part") and old.endswith(".txt"):
+            os.remove(os.path.join(args.out, old))
+    if not lines:
+        return []
+    budget = (args.max_kb * 1024 if args.max_kb else 100 * 1024) - 400
+    chunks, cur, size = [], [], 0
+    for ln in lines:
+        nb = len(ln.encode("utf-8")) + 2
+        if cur and size + nb > budget:
+            chunks.append(cur)
+            cur, size = [], 0
+        cur.append(ln)
+        size += nb
+    chunks.append(cur)
+    paths = []
+    for i, ch in enumerate(chunks):
+        fp = os.path.join(args.out, "stubs_part%d.txt" % (i + 1))
+        with open(fp, "w", encoding="utf-8", newline="\r\n") as f:
+            f.write("=== AMD stubs %s part %d/%d ===\n" % (PROBE_VERSION, i + 1, len(chunks)))
+            f.write("\n".join(ch) + "\n")
+            f.write("=== end of stubs part %d/%d, %d lines ===\n" % (i + 1, len(chunks), len(ch)))
+        paths.append(fp)
+    return paths
+
+
 def write_reports(args, header, body):
     parts = paginate(header, body, args.max_lines, args.max_kb * 1024)
     paths = []
@@ -2770,7 +2840,9 @@ def main(argv=None):
     say("完成，用时 %d 秒。报告共 %d 段：" % (time.time() - t0, len(parts)))
     for p in paths:
         say("  " + p)
-    say("请用记事本打开 probe_report_part1.txt，全选复制，贴回开发会话。")
+    for p in R.get("stub_paths", []):
+        say("  " + p)
+    say("请用记事本依次打开上面每个 txt 文件，全选复制，贴回开发会话（一个文件发一条消息）。")
     return 0
 
 

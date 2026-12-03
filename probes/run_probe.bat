@@ -43,6 +43,7 @@ echo.
 echo ---------------------------------------------------------------------------
 echo Report: "%OUT%\probe_report_part1.txt"
 echo Open it with Notepad, select ALL the text, copy it and paste it back.
+echo Also paste back every stubs_part*.txt file in that folder (one message each).
 echo ---------------------------------------------------------------------------
 if defined AMD_NO_PAUSE goto :end
 if exist "%OUT%\probe_report_part1.txt" start "" notepad "%OUT%\probe_report_part1.txt"

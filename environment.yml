@@ -4,6 +4,6 @@ name: amd
 channels:
   - conda-forge
 dependencies:
-  - python=3.11   # 占位，等 probe_00 的结果
+  - python=3.13   # probe_00 确认：alias_api_om.pyd 依赖 python313.dll
   - pyinstaller
   - pytest
