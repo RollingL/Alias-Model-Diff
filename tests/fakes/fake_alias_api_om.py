@@ -80,6 +80,9 @@ class _Vals(object):
     def to_list(self):
         return [getattr(self, n) for n in self._f]
 
+    def __iter__(self):
+        return iter(self.to_list())
+
 
 class Vec3(_Vals):
     _f = ("x", "y", "z")
@@ -370,6 +373,28 @@ class AlFaceNode(AlDagNode):
 class AlMeshNode(AlDagNode):
     _type = AlObjectType.MeshNodeType
 
+    def mesh(self):
+        m = AlMesh()
+        m._d = self._d
+        return m
+
+
+class AlMesh(AlObject):
+    def vertices(self):
+        return list(self._d["mesh"]["v"])
+
+    def triangles(self):
+        return list(self._d["mesh"]["t"])
+
+    def uvs(self):
+        return list(self._d["mesh"]["uv"])
+
+    def number_of_vertices(self):
+        return len(self._d["mesh"]["v"]) // 3
+
+    def number_of_triangles(self):
+        return len(self._d["mesh"]["t"]) // 3
+
 
 class AlSubdivNode(AlDagNode):
     _type = AlObjectType.GroupNodeType     # 文档里没有细分节点类型，这里假设它表现为组节点
@@ -509,6 +534,17 @@ class AlSubdivVertex(AlObject):
         return Point3(*self._d["sub"]["verts"][3 * self._i: 3 * self._i + 3])
 
 
+class AlSubdivEdge(AlObject):
+    def __init__(self, d, a, b):
+        self._d, self._a, self._b = d, a, b
+
+    def v1(self):
+        return AlSubdivVertex(self._d, self._a)
+
+    def v2(self):
+        return AlSubdivVertex(self._d, self._b)
+
+
 class AlSubdivFace(AlObject):
     def __init__(self, d, i):
         self._d, self._i = d, i
@@ -558,6 +594,27 @@ class AlSubdiv(AlObject):
 
     def read_creased_edges(self):
         return [AlCreasedInfo(*c) for c in self._d["sub"]["creases"]]
+
+    def _face_edges(self):
+        sub, o, out = self._d["sub"], 0, []
+        for n in sub["counts"]:
+            idx = sub["idx"][o:o + n]
+            out.append([(idx[k], idx[(k + 1) % n]) for k in range(n)])
+            o += n
+        return out
+
+    def edges(self, unique=True):
+        seen, out = set(), []
+        for fe in self._face_edges():
+            for a, b in fe:
+                if not unique or frozenset((a, b)) not in seen:
+                    seen.add(frozenset((a, b)))
+                    out.append(AlSubdivEdge(self._d, a, b))
+        return out
+
+    def is_edge_creased(self, edge):
+        fe = self._face_edges()
+        return any(frozenset(fe[c[0]][c[1]]) == frozenset((edge._a, edge._b)) for c in self._d["sub"]["creases"])
 
     def first_face(self):
         return AlSubdivFace(self._d, 0)
@@ -706,6 +763,46 @@ def delete_history(node):
 def surface_eval_point(arg0, arg1):
     """surface_eval_point(arg0: alias_api_om.AlSurface, arg1: alias_api_om.UV) -> alias_api_om.Point3"""
     return Point3(*_eval(arg0._s, arg1.u, arg1.v))
+
+
+def surface_eval_closest_point(arg0, arg1):
+    s, best = arg0._s, None
+    u0, u1, v0, v1 = s["ku"][0], s["ku"][-1], s["kv"][0], s["kv"][-1]
+    for i in range(21):
+        for j in range(21):
+            u, v = u0 + (u1 - u0) * i / 20.0, v0 + (v1 - v0) * j / 20.0
+            q = _eval(s, u, v)
+            d = sum((a - b) ** 2 for a, b in zip(q, arg1.to_list()))
+            if best is None or d < best[0]:
+                best = (d, u, v)
+    return UV(best[1], best[2])
+
+
+def tessellate_chord_height_deviation(node, tolerance):
+    """假的网格化：在 20×20 网格上取点，裁剪面只保留中心在可见区域里的格子。输出是局部坐标。"""
+    _need_init()
+    s = node._d["surf"]
+    surf = node.surface()
+    u0, u1, v0, v1 = s["ku"][0], s["ku"][-1], s["kv"][0], s["kv"][-1]
+    n, v, uv, t = 20, [], [], []
+    for i in range(n + 1):
+        for j in range(n + 1):
+            u, w = u0 + (u1 - u0) * i / n, v0 + (v1 - v0) * j / n
+            v.extend(_eval(s, u, w))
+            uv.extend((u, w))
+    for i in range(n):
+        for j in range(n):
+            if surf.is_point_active(u0 + (u1 - u0) * (i + 0.5) / n, v0 + (v1 - v0) * (j + 0.5) / n):
+                a = i * (n + 1) + j
+                t += [a, a + 1, a + n + 1, a + 1, a + n + 2, a + n + 1]
+    d = _node("mesh", "mesh")
+    d["mesh"] = {"v": v, "t": t, "uv": uv}
+    _S["top"].append(d)
+    return AlStatusCode.Success, _wrap(d)
+
+
+tessellate_chord_height_deviation_fast = tessellate_chord_height_deviation
+tessellate_chord_height_deviation_accurate = tessellate_chord_height_deviation
 
 
 def _strip(d):

@@ -123,7 +123,7 @@ jobs:
           NAME="AliasModelDiff-probe-${SHORT}-py${PYVER}-win64"
           mkdir -p "stage/$NAME"
           cp -r dist/amd_probe "stage/$NAME/amd_probe"
-          cp probes/probe_00_env.bat probes/run_probe.bat "stage/$NAME/"
+          cp probes/probe_00_env.bat probes/run_probe.bat probes/run_probe2.bat "stage/$NAME/"
           mkdir -p "stage/$NAME/script_fallback"
           cp probes/amd_probe.py probes/amd_probe_buildinfo.py "stage/$NAME/script_fallback/"
           # 操作说明：文件名用英文（避免解压时中文文件名乱码），内容是带 BOM 的 UTF-8，记事本可以直接打开

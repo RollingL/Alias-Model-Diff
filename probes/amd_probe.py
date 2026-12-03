@@ -32,7 +32,7 @@ import sys
 import time
 import traceback
 
-PROBE_VERSION = "0.1.1"
+PROBE_VERSION = "0.2.0"
 DEFAULT_MAX_LINES = 0                 # 0 = 不限行数（2026-12-02 用户决定：只限制大小）
 DEFAULT_MAX_BYTES = 100 * 1024
 MAX_LINE_BYTES = 230
@@ -233,6 +233,16 @@ API_SYMBOLS = [
     ('AlShader.name', '必需', None),
     ('AlShader.get_assigned_nodes', '可选', [()]),
     ('AlMesh.number_of_triangles', '可选', [()]),
+    ('tessellate_chord_height_deviation', '可选', [('node', 'tolerance')]),
+    ('tessellate_chord_height_deviation_fast', '可选', [('node', 'tolerance')]),
+    ('tessellate_chord_height_deviation_accurate', '可选', [('node', 'tolerance')]),
+    ('AlMesh.vertices', '可选', [()]),
+    ('AlMesh.triangles', '可选', [()]),
+    ('AlMesh.uvs', '可选', [()]),
+    ('AlMesh.number_of_vertices', '可选', [()]),
+    ('AlSubdiv.edges', '可选', [('unique',)]),
+    ('AlSubdivEdge.v1', '可选', [()]),
+    ('AlSubdivEdge.v2', '可选', [()]),
 ]
 DOC_MODULE_FUNCTIONS = ['add_async_task', 'add_message_handler', 'add_task', 'adjust_window', 'al_are_equal', 'al_is_valid',
  'apply_iterator_to_dag_nodes', 'apply_iterator_to_shaders', 'assign_children_to_parent_layer',
@@ -2051,7 +2061,372 @@ def task_history(A, data, picks):
     data["history"] = out
 
 
-TASKS = {"env": task_env, "lic": task_lic, "synth": task_synth, "scan": task_scan}
+# ======================================================================
+# 5b. 第二轮探针（R2）：裁剪的替代取数办法、细分曲面折痕的换算
+# ======================================================================
+def _spread(xs, n):
+    return xs[:: max(1, len(xs) // n)][:n] if xs else []
+
+
+def _bump(d, key, n=1):
+    d[key] = d.get(key, 0) + n
+
+
+def _err(d, key, e):
+    """同类错误只记第一条的文字，另外计数。"""
+    d.setdefault("first_" + key, "%s: %s" % (type(e).__name__, str(e)[:150]))
+    _bump(d, "n_" + key)
+
+
+def _xyz(p):
+    return tuple(float(c) for c in p)[:3]
+
+
+def _uv_range(surf):
+    ku = [float(k) for k in surf.real_u_knot_vector()]
+    kv = [float(k) for k in surf.real_v_knot_vector()]
+    return ku[0], ku[-1], kv[0], kv[-1]
+
+
+def _tri_area(verts, tris):
+    s = 0.0
+    for i in range(0, len(tris) - 2, 3):
+        a, b, c = (verts[3 * tris[i + k]:3 * tris[i + k] + 3] for k in range(3))
+        ux, uy, uz = b[0] - a[0], b[1] - a[1], b[2] - a[2]
+        vx, vy, vz = c[0] - a[0], c[1] - a[1], c[2] - a[2]
+        s += 0.5 * math.sqrt((uy * vz - uz * vy) ** 2 + (uz * vx - ux * vz) ** 2 + (ux * vy - uy * vx) ** 2)
+    return s
+
+
+def _grid_area(A, surf, n=10):
+    """用 surface_eval_point 在 n×n 网格上估算未裁剪曲面的面积。"""
+    u0, u1, v0, v1 = _uv_range(surf)
+    P = [[_xyz(A.surface_eval_point(surf, A.UV(u0 + (u1 - u0) * i / n, v0 + (v1 - v0) * j / n)))
+          for j in range(n + 1)] for i in range(n + 1)]
+    verts, tris = [], []
+    for row in P:
+        for p in row:
+            verts.extend(p)
+    for i in range(n):
+        for j in range(n):
+            a = i * (n + 1) + j
+            tris += [a, a + 1, a + n + 1, a + 1, a + n + 2, a + n + 1]
+    return _tri_area(verts, tris)
+
+
+def r2_ipa(A, out, trimmed, plain, G=24):
+    """is_point_active：返回值是什么、多快、重复调用是否一致、裁剪面上有多少点被裁掉。"""
+    hist = {"=0": 0, "0-50%": 0, "50-95%": 0, "95-100%": 0, "=100%": 0}
+    for node, sn in _spread(trimmed, 150):
+        try:
+            surf = sn.surface()
+            u0, u1, v0, v1 = _uv_range(surf)
+            pts = [(u0 + (u1 - u0) * (i + 0.5) / G, v0 + (v1 - v0) * (j + 0.5) / G) for i in range(G) for j in range(G)]
+            t = time.perf_counter()
+            a = [surf.is_point_active(u, v) for u, v in pts]
+            out["sec"] = out.get("sec", 0.0) + time.perf_counter() - t
+            b = [surf.is_point_active(u, v) for u, v in pts]
+            _bump(out, "calls", len(pts))
+            _bump(out, "surf")
+            _bump(out, "repeat_diff", sum(1 for x, y in zip(a, b) if x != y))
+            for x in a:
+                _bump(out.setdefault("values", {}), "%s:%r" % (type(x).__name__, x))
+            f = sum(1 for x in a if x) / float(len(a))
+            key = "=0" if f == 0 else "=100%" if f == 1 else "0-50%" if f < 0.5 else "50-95%" if f < 0.95 else "95-100%"
+            hist[key] += 1
+            if out.get("outside_n", 0) < 5:
+                _bump(out, "outside_n")
+                for tag, (u, v) in (("外侧", (u0 - (u1 - u0), v0 - (v1 - v0))), ("角点", (u0, v0)), ("末端", (u1, v1))):
+                    try:
+                        _bump(out.setdefault("outside", {}), "%s=%r" % (tag, surf.is_point_active(u, v)))
+                    except Exception as e:
+                        _bump(out.setdefault("outside", {}), "%s=异常%s" % (tag, type(e).__name__))
+        except Exception as e:
+            _err(out, "err", e)
+    out["hist"] = hist
+    for node, sn in _spread(plain, 60):
+        try:
+            surf = sn.surface()
+            u0, u1, v0, v1 = _uv_range(surf)
+            for i in range(6):
+                for j in range(6):
+                    x = surf.is_point_active(u0 + (u1 - u0) * (i + 0.5) / 6, v0 + (v1 - v0) * (j + 0.5) / 6)
+                    _bump(out.setdefault("plain_values", {}), "%s:%r" % (type(x).__name__, x))
+        except Exception as e:
+            _err(out, "plain_err", e)
+
+
+def r2_cos(A, out, trimmed, rng):
+    """面上线：裁剪面上到底有什么线、上一轮为什么还原不出边界。"""
+    for node, sn in _spread(trimmed, 300):
+        try:
+            surf = sn.surface()
+            stats = {}
+            n_all = len(surf.get_curves_on_surface())
+            curves = read_trim_curves(A, surf, stats)
+            if n_all == 0:
+                _bump(out, "surf_no_cos")
+                continue
+            if not curves:
+                _bump(out, "surf_only_nontrim_cos")
+                continue
+            _bump(out, "surf_with_trim_cos")
+            _bump(out.setdefault("curves_per_surf", {}), str(min(len(curves), 9)))
+            ends = []
+            for c in curves:
+                n, p = len(c["cps"]), c["p"]
+                _bump(out.setdefault("shape", {}), "阶%d %s 节点差%+d" % (p, c["form"], len(c["knots"]) - (n + p + 1)))
+                ws = [q[2] for q in c["cps"]]
+                out["w_min"] = min(out.get("w_min", 1e300), min(ws))
+                out["w_max"] = max(out.get("w_max", -1e300), max(ws))
+                ends += [c["cps"][0][:2], c["cps"][-1][:2]]
+                if len(out.setdefault("dump", [])) < 3:
+                    out["dump"].append("p=%d n=%d form=%s knots=%s cps=%s" % (
+                        p, n, c["form"], [round(k, 5) for k in c["knots"][:10]],
+                        [tuple(round(x, 5) for x in q) for q in c["cps"][:4]]))
+            u0, u1, v0, v1 = _uv_range(surf)
+            eps = 1e-4 * math.hypot(u1 - u0, v1 - v0)
+            loose = 0
+            for i, e in enumerate(ends):
+                if not any(j != i and math.hypot(e[0] - f[0], e[1] - f[1]) < eps for j, f in enumerate(ends)):
+                    loose += 1
+            _bump(out.setdefault("loose_ends", {}), "0" if loose == 0 else "1-2" if loose <= 2 else "3+")
+            on_edge = sum(1 for e in ends if min(abs(e[0] - u0), abs(e[0] - u1), abs(e[1] - v0), abs(e[1] - v1)) < eps)
+            _bump(out, "ends_total", len(ends))
+            _bump(out, "ends_on_surface_edge", on_edge)
+            segs = None
+            for mode in ("clamp", "periodic"):
+                for pm in (False, True):
+                    try:
+                        s2 = trim_segments(curves, mode, pm)
+                        _bump(out.setdefault("seg_ok", {}), "%s/%s" % (mode, "乘w" if pm else "未乘w"))
+                        if segs is None:
+                            segs = s2
+                    except Exception as e:
+                        _bump(out.setdefault("seg_err", {}), "%s/%s %s: %s" % (
+                            mode, "乘w" if pm else "未乘w", type(e).__name__, str(e)[:70]))
+            if segs:
+                pts = [(u0 + (u1 - u0) * rng.random(), v0 + (v1 - v0) * rng.random()) for _ in range(60)]
+                for u, v in pts:
+                    t = bool(surf.is_point_active(u, v))
+                    ins = even_odd_inside(u, v, segs)
+                    _bump(out, "eo_pts")
+                    _bump(out, "eo_same" if ins == t else "eo_inverted")
+                _bump(out, "eo_surf")
+        except Exception as e:
+            _err(out, "err", e)
+
+
+R2_TESS = ("tessellate_chord_height_deviation", "tessellate_chord_height_deviation_fast",
+           "tessellate_chord_height_deviation_accurate")
+
+
+def r2_tess(A, o, trimmed, plain, fn_name):
+    """网格化：tessellate_* 在 OpenModel 里能不能用、是否按裁剪后的形状出网格、多快。"""
+    picks = [(n, s, True) for n, s in _spread(trimmed, 30)] + [(n, s, False) for n, s in _spread(plain, 10)]
+    if True:
+        if fn_name == "tessellate_chord_height_deviation":
+            fn = A.tessellate_chord_height_deviation
+        elif fn_name == "tessellate_chord_height_deviation_fast":
+            fn = A.tessellate_chord_height_deviation_fast
+        else:
+            fn = A.tessellate_chord_height_deviation_accurate
+        ratios_t, ratios_p, dist_l, dist_w, uv_d = [], [], [], [], []
+        for node, sn, is_trim in picks:
+            try:
+                surf = sn.surface()
+                t = time.perf_counter()
+                st, mnode = fn(node, 0.01)
+                o["sec"] = o.get("sec", 0.0) + time.perf_counter() - t
+                _bump(o, "calls")
+                _bump(o.setdefault("status", {}), sname(A, st))
+                if mnode is None:
+                    _bump(o, "no_mesh")
+                    continue
+                _bump(o.setdefault("ret_type", {}), "%s/%s" % (type(mnode).__name__, ename(mnode.type())))
+                mn = mnode if hasattr(mnode, "mesh") else mnode.as_mesh_node_ptr()
+                mesh = mn.mesh()
+                verts = [float(x) for x in mesh.vertices()]
+                tris = [int(x) for x in mesh.triangles()]
+                uvs = [float(x) for x in mesh.uvs()]
+                nv = len(verts) // 3
+                _bump(o, "verts", nv)
+                _bump(o, "tris", len(tris) // 3)
+                _bump(o.setdefault("counts_ok", {}), "nv=%s nt=%s uv=%s" % (
+                    nv == mesh.number_of_vertices(), len(tris) // 3 == mesh.number_of_triangles(),
+                    "2/顶点" if len(uvs) == 2 * nv else "%d个" % len(uvs)))
+                full = _grid_area(A, surf)
+                if full > 0:
+                    (ratios_t if is_trim else ratios_p).append(_tri_area(verts, tris) / full)
+                M = mat_rows(A, node)
+                for k in range(0, nv, max(1, nv // 12)):
+                    p = tuple(verts[3 * k:3 * k + 3])
+                    uv = A.surface_eval_closest_point(surf, A.Point3(*p))
+                    q = _xyz(A.surface_eval_point(surf, uv))
+                    dist_l.append(dist3(p, q))
+                    dist_w.append(dist3(p, xform_row(q, M)))
+                    if len(uvs) == 2 * nv:
+                        q2 = _xyz(A.surface_eval_point(surf, A.UV(uvs[2 * k], uvs[2 * k + 1])))
+                        uv_d.append(min(dist3(p, q2), dist3(p, xform_row(q2, M))))
+                        _bump(o, "uv_pts")
+                        if surf.is_point_active(uvs[2 * k], uvs[2 * k + 1]):
+                            _bump(o, "uv_active")
+                _bump(o.setdefault("orig_after", {}), "%s 裁剪=%s" % (ename(node.type()), bool(surf.trimmed())))
+                _bump(o.setdefault("delete", {}), sname(A, mnode.delete_object()))
+            except Exception as e:
+                _err(o, "err", e)
+        o["area_ratio_trimmed"] = [percentile(ratios_t, 0.1), percentile(ratios_t, 0.5), percentile(ratios_t, 0.9)] if ratios_t else None
+        o["area_ratio_plain"] = [percentile(ratios_p, 0.1), percentile(ratios_p, 0.5), percentile(ratios_p, 0.9)] if ratios_p else None
+        o["dist_local"] = [percentile(dist_l, 0.5), max(dist_l)] if dist_l else None
+        o["dist_world"] = [percentile(dist_w, 0.5), max(dist_w)] if dist_w else None
+        o["uv_dist"] = [percentile(uv_d, 0.5), max(uv_d)] if uv_d else None
+
+
+def r2_crease(A, out, subdivs):
+    """细分曲面折痕：read_creased_edges 的 (face_id, element_id) 怎么换算成顶点对。"""
+    for node, sd in _spread(subdivs, 12):
+        try:
+            d = read_subdiv(A, sd)
+            vs = d["verts"]
+            pos = {}
+            for i in range(len(vs) // 3):
+                pos.setdefault(tuple(round(x, 6) for x in vs[3 * i:3 * i + 3]), i)
+            offs, o = [], 0
+            for c in d["counts"]:
+                offs.append(o)
+                o += c
+            _bump(out, "subdivs")
+            _bump(out, "info", len(d["creases"]))
+            _bump(out, "num_api", d["nc"])
+            hyp = {"e,e+1": set(), "e-1,e": set()}
+            for f, e, w in d["creases"]:
+                if not 0 <= f < len(offs):
+                    _bump(out, "face_out_of_range")
+                    continue
+                n = d["counts"][f]
+                if not 0 <= e < n:
+                    _bump(out, "elem_out_of_range")
+                    continue
+                idx = d["idx"][offs[f]:offs[f] + n]
+                hyp["e,e+1"].add(frozenset((idx[e], idx[(e + 1) % n])))
+                hyp["e-1,e"].add(frozenset((idx[e - 1], idx[e])))
+            edges = sd.edges(True)
+            _bump(out, "edges", len(edges))
+            truth = set()
+            for ed in edges:
+                if sd.is_edge_creased(ed):
+                    a = pos.get(tuple(round(x, 6) for x in _xyz(ed.v1().position())))
+                    b = pos.get(tuple(round(x, 6) for x in _xyz(ed.v2().position())))
+                    if a is None or b is None:
+                        _bump(out, "vertex_not_found")
+                    else:
+                        truth.add(frozenset((a, b)))
+            _bump(out, "true_creased", len(truth))
+            for k, s in hyp.items():
+                _bump(out, "uniq[%s]" % k, len(s))
+                _bump(out, "exact[%s]" % k, 1 if s == truth else 0)
+                _bump(out, "common[%s]" % k, len(s & truth))
+        except Exception as e:
+            _err(out, "err", e)
+
+
+def task_r2(args, data):
+    S = Steps(data, args)
+    A = init_alias(args, data)
+    t0 = time.time()
+    st = A.retrieve(args.file)
+    data["retrieve"], data["retrieve_sec"] = sname(A, st), time.time() - t0
+    if not ok(A, st):
+        raise RuntimeError("retrieve 返回 %s" % data["retrieve"])
+    rng = random.Random(20261203)
+    surfs, subdivs, trimmed, plain = [], [], [], []
+    with S("walk"):
+        for node, key, names, kind, tn, geom in walk_scene(A):
+            if kind == "surface":
+                surfs.append((node, geom))
+            elif kind == "subdiv":
+                subdivs.append((node, geom))
+        for node, sn in surfs:
+            (trimmed if sn.surface().trimmed() else plain).append((node, sn))
+        data["n"] = {"surf": len(surfs), "trimmed": len(trimmed), "plain": len(plain), "subdiv": len(subdivs)}
+    jobs = [("ipa", r2_ipa, (trimmed, plain)), ("cos", r2_cos, (trimmed, rng)), ("crease", r2_crease, (subdivs,))]
+    jobs += [("tess:" + f, r2_tess, (trimmed, plain, f)) for f in R2_TESS]
+    for name, fn, a in jobs:
+        with S(name):
+            S.gate()
+            out = data.setdefault(name, {})
+            t0 = time.time()
+            fn(A, out, *a)
+            out["wall"] = time.time() - t0
+    with S("recount"):
+        S.gate()
+        data["n_after"] = sum(1 for _ in walk_scene(A))
+
+
+def round2(args):
+    """主进程：跑第二轮探针，写 probe2_report_part*.txt。"""
+    out = args.out
+    path = args.real_wire
+    if any(ord(ch) > 127 or ch == " " for ch in path):
+        dst = os.path.join(out, "real_input_copy.wire")
+        shutil.copyfile(path, dst)
+        path = dst
+    if args.product_version == "auto":
+        args.product_version = "2027.0.0.F"
+    say("第二轮探针：裁剪取数办法和细分曲面折痕（只读，不会修改或保存文件）")
+    d = run_child_retry(args, "r2", "r2", ["--file", path, "--mode", "real"], retries=4)
+    bi = build_info()
+    header = ["=== AMD-PROBE2 报告 R2-%s 段 {part} ===" % time.strftime("%Y%m%d-%H%M%S"),
+              "程序 amd_probe %s 提交 %s 构建 %s | 文件 %sMB | 许可证 %s | 子进程 %s 秒 峰值内存 %sMB" % (
+                  PROBE_VERSION, bi["commit"], bi["built"], fmt(os.path.getsize(path) / 2.0 ** 20, 4),
+                  d.get("init_status"), fmt(d.get("wall_sec"), 4), fmt(d.get("mem_peak"), 5))]
+    body = []
+
+    def sec(prio, title, obj):
+        body.append((prio, title, "[%s]" % title))
+        if isinstance(obj, dict):
+            for k in sorted(obj):
+                for w in wrap_line("  %s = %s" % (k, json.dumps(obj[k], ensure_ascii=False, sort_keys=True)
+                                                  if isinstance(obj[k], (dict, list)) else fmt(obj[k])
+                                                  if isinstance(obj[k], float) else obj[k])):
+                    body.append((prio, title, w))
+        else:
+            for line in obj or ["(无)"]:
+                for w in wrap_line("  %s" % line):
+                    body.append((prio, title, w))
+
+    problems = list(d.get("fatal") or [])
+    for k, v in sorted((d.get("err") or {}).items()):
+        problems.append("步骤 %s: %s" % (k, " < ".join(v) if isinstance(v, list) else v))
+    sec(0, "运行情况", problems + ["retrieve=%s %s秒 数量=%s 结束时节点数=%s 崩溃后跳过的步骤=%s" % (
+        d.get("retrieve"), fmt(d.get("retrieve_sec"), 4), json.dumps(d.get("n"), ensure_ascii=False),
+        d.get("n_after"), d.get("crashed_steps") or "无")])
+    ipa = d.get("ipa") or {}
+    if ipa.get("calls"):
+        ipa["微秒每次"] = 1e6 * ipa.get("sec", 0.0) / ipa["calls"]
+    sec(1, "A is_point_active 采样", ipa)
+    sec(2, "B 面上线诊断", d.get("cos") or {})
+    sec(3, "C 细分曲面折痕换算", d.get("crease") or {})
+    for name in R2_TESS:
+        o = d.get("tess:" + name)
+        if isinstance(o, dict):
+            if o.get("calls"):
+                o["毫秒每张"] = 1e3 * o.get("sec", 0.0) / o["calls"]
+            sec(4, "D 网格化 " + name, o)
+    with open(os.path.join(out, "results_r2.json"), "w", encoding="utf-8") as f:
+        json.dump(d, f, ensure_ascii=False)
+    parts, paths = write_reports(args, header, body, prefix="probe2_report")
+    say("")
+    say("\n".join(parts[0]))
+    say("")
+    say("完成。报告共 %d 段：" % len(parts))
+    for p in paths:
+        say("  " + p)
+    say("请用记事本打开 probe2_report_part1.txt，全选复制，贴回开发会话。")
+    return 0
+
+
+TASKS = {"env": task_env, "lic": task_lic, "synth": task_synth, "scan": task_scan, "r2": task_r2}
 
 
 def child_main(args):
@@ -2741,19 +3116,19 @@ def write_stub_parts(args, found):
     return paths
 
 
-def write_reports(args, header, body):
+def write_reports(args, header, body, prefix="probe_report"):
     parts = paginate(header, body, args.max_lines, args.max_kb * 1024)
     paths = []
     for i, lines in enumerate(parts):
-        p = os.path.join(args.out, "probe_report_part%d.txt" % (i + 1))
+        p = os.path.join(args.out, "%s_part%d.txt" % (prefix, i + 1))
         with open(p, "w", encoding="utf-8", newline="\r\n") as f:
             f.write("\n".join(lines) + "\n")
         paths.append(p)
     for extra in range(len(parts) + 1, 30):
-        p = os.path.join(args.out, "probe_report_part%d.txt" % extra)
+        p = os.path.join(args.out, "%s_part%d.txt" % (prefix, extra))
         if os.path.exists(p):
             os.remove(p)
-    with open(os.path.join(args.out, "probe_report.txt"), "w", encoding="utf-8", newline="\r\n") as f:
+    with open(os.path.join(args.out, "%s.txt" % prefix), "w", encoding="utf-8", newline="\r\n") as f:
         f.write("\n".join(parts[0]) + "\n")
     return parts, paths
 
@@ -2763,6 +3138,7 @@ def main(argv=None):
     ap.add_argument("--real-wire", default="", help="一个有代表性的真实 .wire 文件（只读，不会被修改）")
     ap.add_argument("--out", default="probe_out", help="输出目录（建议纯英文路径）")
     ap.add_argument("--part", type=int, default=0, help="只重新输出第 N 段报告，不重新运行检查")
+    ap.add_argument("--round2", action="store_true", help="第二轮探针：裁剪取数办法和细分曲面折痕（需要 --real-wire）")
     ap.add_argument("--only", default="", help="只运行指定检查，例如 P01,P02,P03")
     ap.add_argument("--quick", action="store_true", help="真实文件只加载一遍（跳过 P07、P10 和真实文件的 P08/P09 复核）")
     ap.add_argument("--alias-dir", default="", help="Alias 安装目录（默认在 %s 下搜索）" % DEFAULT_ROOT)
@@ -2819,6 +3195,11 @@ def main(argv=None):
     if args.real_wire and not os.path.isfile(args.real_wire):
         say("找不到真实文件: %s" % args.real_wire)
         return 2
+    if args.round2:
+        if not args.real_wire:
+            say("第二轮探针需要一个真实 .wire 文件：请把文件拖到 run_probe2.bat 上。")
+            return 2
+        return round2(args)
     t0 = time.time()
     say("amd_probe %s 开始运行，输出目录: %s" % (PROBE_VERSION, args.out))
     C, R = orchestrate(args)

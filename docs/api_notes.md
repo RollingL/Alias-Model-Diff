@@ -257,6 +257,23 @@
 | `AlShader.get_assigned_nodes` | `() -> list[AlDagNode]` | 可选 | 使用该材质的节点 | [AlShader](https://help.autodesk.com/view/ALIAS/2027/ENU/?guid=alias_api.AlShader) | 已确认 |
 | `AlMesh.number_of_triangles` | `() -> int` | 可选 | 网格三角形数（v1 只计数） | [AlMesh](https://help.autodesk.com/view/ALIAS/2027/ENU/?guid=alias_api.AlMesh) | 已确认 |
 
+## 10. 第二轮探针用到的接口（来自部署机上的接口存根）
+
+> 这些接口是 2026-12-03 从 Alias 2027.1 安装目录自带的 `alias_api_om` 存根里查到的，存在性和签名以存根为准；实际行为由第二轮探针确认。
+
+| 符号 | 签名（存根） | 级别 | 用途和备注 | 来源 | 状态 |
+|---|---|---|---|---|---|
+| `tessellate_chord_height_deviation` | `(node, tolerance) -> tuple[int, AlDagNode]` | 可选 | 把一个节点网格化成三角网格，返回新的网格节点；用来取得**裁剪后**的真实形状 | 安装目录存根 `stubs/alias_api_om`（文档无单独核对） | 已确认 |
+| `tessellate_chord_height_deviation_fast` | `(node, tolerance) -> tuple[int, AlDagNode]` | 可选 | 同上，快速版 | 安装目录存根 `stubs/alias_api_om`（文档无单独核对） | 已确认 |
+| `tessellate_chord_height_deviation_accurate` | `(node, tolerance) -> tuple[int, AlDagNode]` | 可选 | 同上，精确版 | 安装目录存根 `stubs/alias_api_om`（文档无单独核对） | 已确认 |
+| `AlMesh.vertices` | `() -> list[float]` | 可选 | 顶点坐标（xyz 连续排列） | 安装目录存根 `stubs/alias_api_om`（文档无单独核对） | 已确认 |
+| `AlMesh.triangles` | `() -> list[int]` | 可选 | 三角形的顶点序号 | 安装目录存根 `stubs/alias_api_om`（文档无单独核对） | 已确认 |
+| `AlMesh.uvs` | `() -> list[float]` | 可选 | 每个顶点的 UV | 安装目录存根 `stubs/alias_api_om`（文档无单独核对） | 已确认 |
+| `AlMesh.number_of_vertices` | `() -> int` | 可选 | 顶点数 | 安装目录存根 `stubs/alias_api_om`（文档无单独核对） | 已确认 |
+| `AlSubdiv.edges` | `(unique) -> list[AlSubdivEdge]` | 可选 | 细分曲面控制笼的边 | 安装目录存根 `stubs/alias_api_om`（文档无单独核对） | 已确认 |
+| `AlSubdivEdge.v1` | `() -> AlSubdivVertex` | 可选 | 边的起点 | 安装目录存根 `stubs/alias_api_om`（文档无单独核对） | 已确认 |
+| `AlSubdivEdge.v2` | `() -> AlSubdivVertex` | 可选 | 边的终点 | 安装目录存根 `stubs/alias_api_om`（文档无单独核对） | 已确认 |
+
 ## 附录 A. 文档列出的全部模块级函数名（190 个）
 
 P01 用它和 `alias_api_om` 的实际内容对比：文档有而模块没有的、模块有而文档没有的，都会列出来。

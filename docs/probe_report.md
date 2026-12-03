@@ -38,3 +38,21 @@
 | U14 细分曲面 | 能读出控制笼顶点、面、折痕和权重；能取得极限曲面，类型是普通 `AlSurface`（阶数 3 或 7，合成的那个是 9）。折痕是按“面 + 面内边序号”返回的，同一条边会出现多次，需要换算成顶点对再去重；`read_vertices` 返回的坐标在多数节点上世界 = 局部 | 细分曲面可以按方案 6.8 比较；折痕的换算规则待看存根后确定 |
 | U15 对称图层 | 镜像出来的几何**不是**独立节点，遍历结构树时不会出现，只出现在 `get_assigned_nodes()` 里 | 只遍历结构树即可，不需要额外排除 |
 | U16 诊断色 | `diag_color` 会随文件保存，Alias 里 Multi Color 显示正确；VRED 导入后对象仍是默认颜色，**诊断色不会带进 VRED，也不影响 VRED 的显示** | “差异着色”只在 Alias 里有用；保持默认关闭，界面上注明“仅 Alias 的 Multi Color 可见” |
+
+## 接口存根核对 — 2026-12-03
+
+依据：Alias 2027.1 安装目录自带的 `alias_api_om` 存根（约 6900 行签名）。
+
+| 问题 | 结论 |
+|---|---|
+| 裁剪区域 | 存根里确实没有 `AlTrimRegion / AlTrimBoundary / AlTrimCurve` 这些类，`AlSurface` 上与裁剪有关的只有 `trimmed()`、`is_point_active(u, v)`、`get_curves_on_surface()`、`untrim()` |
+| 裁剪的替代办法 | 模块级有 `tessellate_chord_height_deviation(node, tolerance)` 等网格化函数，返回网格节点，`AlMesh` 能读顶点、三角形和每个顶点的 UV；另有 `surface_eval_closest_point`。第二轮探针验证它们在 OpenModel 里是否可用、是否反映裁剪、速度如何 |
+| 壳 | `AlShell` 只有材质方法和 `reverse_uv`、`shell_node`，读不到壳内曲面；壳只能整体网格化后比较（待第二轮探针结果） |
+| 持久 ID | 没有读取接口。`AlObjectIdentity.object_id` 是运行时对象标识，不随文件保存；`cleanup_geometry_model(set_persistent_ids=...)` 只能写不能读。**方案 6.2 的 L0 配对层取消**，配对从 L1 开始 |
+| 细分曲面 | `AlSubdiv.edges(unique)`、`AlSubdivEdge.v1()/v2()`、`is_edge_creased(edge)` 可以直接得到折痕边的两个端点，用来核对 `read_creased_edges` 的 (face_id, element_id) 换算 |
+| 许可证 | `set_license_information(product_key, product_version)` 只有两个参数 |
+| 其它 | `AlDagNode` 有 `bounding_box()`、`version()`、`comment()`、blind data；`wire` 子模块有 `open / save_as`（与 `retrieve / store` 并存） |
+
+## amd_probe 0.2.0 第二轮（R2）
+
+等待部署机报告。

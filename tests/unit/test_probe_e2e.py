@@ -112,3 +112,24 @@ def test_import_failure_and_license_failure(tmp_path):
 def test_missing_real_file_is_reported(tmp_path):
     rc, text = run(["--fake-module", FAKE, "--real-wire", str(tmp_path / "no.wire"), "--out", str(tmp_path / "o")])
     assert rc == 2 and "找不到真实文件" in text
+
+
+def test_round2_runs_and_reports(tmp_path):
+    wire = str(tmp_path / "demo.wire")
+    assert subprocess.call([sys.executable, FAKE, wire, "40"]) == 0
+    with open(wire, "rb") as f:
+        before = f.read()
+    out = str(tmp_path / "out")
+    rc, text = run(["--fake-module", FAKE, "--real-wire", wire, "--out", out, "--round2",
+                    "--product-version", "2027.1.0.F"])
+    assert rc == 0, text
+    with open(wire, "rb") as f:
+        assert f.read() == before
+    with open(os.path.join(out, "probe2_report_part1.txt"), "rb") as f:
+        raw = f.read()
+    assert len(raw) <= 100 * 1024
+    rep = raw.decode("utf-8")
+    assert "步骤 " not in rep, rep                      # 没有任何一步出错
+    assert "exact[e,e+1] = 1" in rep and "repeat_diff = 0" in rep
+    assert rep.count("status = {\"Success\": 21}") == 3 and "结束时节点数=49" in rep
+    assert not os.path.exists(os.path.join(out, "probe_report_part1.txt"))
