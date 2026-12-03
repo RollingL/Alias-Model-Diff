@@ -12,6 +12,18 @@ from __future__ import annotations
 import numpy as np
 
 
+FLAT_MM = 1e-9             # 一次迭代里距离的减小量低于这个值（毫米）就认为已经算完
+STATS = {"unconverged": 0, "on_edge": 0, "dec": [], "move": [], "dist": []}
+
+
+def stats_summary():
+    """未收敛点的诊断数字（只有统计值）：个数、在边上的个数、最后一次迭代的距离减小量和参数移动量、当时的距离。"""
+    def med_max(xs):
+        return (float(np.median(xs)), float(np.max(xs))) if xs else (0.0, 0.0)
+    return {"unconverged": STATS["unconverged"], "on_edge": STATS["on_edge"], "dec": med_max(STATS["dec"]),
+            "move": med_max(STATS["move"]), "dist": med_max(STATS["dist"])}
+
+
 def _spans(U, p, n, u):
     return np.clip(np.searchsorted(U, u, side="right") - 1, p, n - 1)
 
@@ -123,7 +135,7 @@ class Surface(object):
         uu, vv = np.meshgrid(a, b, indexing="ij")
         return uu.ravel(), vv.ravel()
 
-    def project(self, Q, u, v, iters=30, tol=1e-9):
+    def project(self, Q, u, v, iters=50, tol=1e-9):
         """把点 Q (m,3) 投影到曲面上（不考虑裁剪）。u、v 是初值。高斯–牛顿迭代，参数限制在定义域内。
         返回 (u, v, 距离, 收敛标记)。落在定义域边上的最近点也算收敛。"""
         Q = np.asarray(Q, dtype=float)
@@ -134,6 +146,7 @@ class Surface(object):
         du_scale, dv_scale = self.u1 - self.u0, self.v1 - self.v0
         S, Su, Sv = self.derivs(u, v)
         d2 = np.einsum("mk,mk->m", S - Q, S - Q)
+        last_dec, last_move = np.zeros(m), np.zeros(m)
         for _ in range(iters):
             act = np.nonzero(~done)[0]
             if act.size == 0:
@@ -177,8 +190,19 @@ class Surface(object):
                 improved[idx] = True
                 step[todo] *= 0.5
             moved = np.maximum(np.abs(nu_ - u[act]) / du_scale, np.abs(nv_ - v[act]) / dv_scale)
-            flat = (d2[act] - newd2) <= 1e-13 * d2[act] + 1e-26         # 距离已经不再减小（例如沿着边滑动）
+            dec = np.sqrt(d2[act]) - np.sqrt(newd2)
+            flat = dec <= FLAT_MM                     # 距离已经不再减小：再算下去只是在数值噪声里打转
+            last_dec[act], last_move[act] = dec, moved
             u[act], v[act] = nu_, nv_
             S[act], Su[act], Sv[act], d2[act] = newS, newSu, newSv, newd2
             done[act[(moved < tol) | ~improved | flat]] = True
+        if not done.all():                            # 留下诊断数字，自检报告里用
+            bad = ~done
+            STATS["unconverged"] += int(bad.sum())
+            STATS["on_edge"] += int((bad & ((u <= self.u0) | (u >= self.u1) | (v <= self.v0) | (v >= self.v1))).sum())
+            STATS["dec"].extend(last_dec[bad][:50].tolist())
+            STATS["move"].extend(last_move[bad][:50].tolist())
+            STATS["dist"].extend(np.sqrt(d2[bad][:50]).tolist())
+            for k in ("dec", "move", "dist"):
+                del STATS[k][:-5000]
         return u, v, np.sqrt(d2), done

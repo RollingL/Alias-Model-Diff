@@ -101,6 +101,8 @@ def _l2(olds, news, parent_map, auto_pattern, weights):
     pairs, taken = [], set()
     passes = ((lambda n: (parent_map.get(n.parent_key, None if n.parent_key else ()), n.name, n.kind),
                lambda n: (n.parent_key, n.name, n.kind)),
+              (lambda n: (parent_map.get(n.parent_key, None if n.parent_key else ()), S.base_name(n.name), n.kind),
+               lambda n: (n.parent_key, S.base_name(n.name), n.kind)),
               (lambda n: (n.names, n.kind), lambda n: (n.names, n.kind)))
     for ko, kn in passes:
         io = index([n for n in olds if n.key not in taken], ko)
@@ -155,8 +157,10 @@ def _l3(olds, news, factor, min_score, weights):
     return pairs
 
 
-def match(old_nodes, new_nodes, matching_cfg=None, kinds=GEOMETRY_KINDS):
-    """old_nodes / new_nodes 是两份快照的全部节点（不需要带几何）。"""
+def match(old_nodes, new_nodes, matching_cfg=None, kinds=GEOMETRY_KINDS, describe=None):
+    """old_nodes / new_nodes 是两份快照的全部节点（不需要带几何）。
+    describe(旧节点列表, 新节点列表)：L3 之前对还没配上的节点调用一次，用来把包围盒、质心换成“可见区域”的，
+    并填上粗采样点 coarse_pts。"""
     cfg = matching_cfg or {}
     weights = {k: v for k, v in (cfg.get("weights") or S.DEFAULT_WEIGHTS).items() if k in S.DEFAULT_WEIGHTS}
     auto = cfg.get("auto_name_pattern", S.DEFAULT_AUTO_NAME)
@@ -172,6 +176,8 @@ def match(old_nodes, new_nodes, matching_cfg=None, kinds=GEOMETRY_KINDS):
     ro, rn = rest()
     res.pairs += _l2(ro, rn, _group_map(res.pairs, og, ng), auto, weights)
     ro, rn = rest()
+    if describe is not None and ro and rn:
+        describe(ro, rn)
     res.pairs += _l3([n for n in ro if n.bbox_world], [n for n in rn if n.bbox_world],
                      float(cfg.get("search_radius_factor", 0.5)), float(cfg.get("min_score", 0.5)), weights)
     res.deleted, res.added = rest()

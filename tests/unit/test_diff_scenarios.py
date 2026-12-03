@@ -68,3 +68,26 @@ def test_same_input_gives_identical_json_and_files_roundtrip(tmp_path):
     c = run.diff_snapshots(po, pn, CFG)
     check(c, exp, old, new)
     assert c.meta["pair_levels"]["L1"] >= 100 and c.meta["sampled_pairs"] == 1
+
+
+def test_pieces_of_a_divided_surface_are_paired_by_their_visible_part():
+    # 一张面被切成左右两块：两块的控制点完全相同，只有露出来的部分不同；新版本里两块的边界各挪了一点，
+    # 名字后面的自动编号也变了，而且在结构树里的顺序对调。必须左配左、右配右。
+    import copy
+    from amd.geom.fingerprint import compute_derived
+    from amd.model.snapshot import NodeRecord
+    from test_deviation import plane, with_mask
+
+    def piece(key, name, lo, hi):
+        s = with_mask(plane(), lambda a, b: lo < a < hi)
+        return compute_derived(NodeRecord(key, ("grp", name), "surface", surfaces=[s]))
+    grp_o, grp_n = NodeRecord((0,), ("grp",), "group"), NodeRecord((0,), ("grp",), "group")
+    old = [grp_o, piece((0, 0), "srf_trimdivide#1", -1.0, 0.5), piece((0, 1), "srf_trimdivide#2", 0.5, 2.0)]
+    new = [grp_n, piece((0, 0), "srf_trimdivide#7", 0.503, 2.0), piece((0, 1), "srf_trimdivide#8", -1.0, 0.503)]
+    res = run.diff_nodes(old, new, CFG)
+    pairs = {it.old_path: it for it in res.items}
+    left, right = pairs["grp/srf_trimdivide#1"], pairs["grp/srf_trimdivide#2"]
+    assert left.new_path == "grp/srf_trimdivide#8" and right.new_path == "grp/srf_trimdivide#7"
+    for it in (left, right):
+        assert it.status == R.TRIM_MODIFIED and 0.2 < it.max_dev < 0.45, (it.status, it.max_dev, it.note)   # 边界挪了 0.3 mm
+        assert R.RENAMED not in it.flags                # 只有自动编号不同，不算改名

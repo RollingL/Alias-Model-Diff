@@ -7,15 +7,24 @@
 """
 from __future__ import annotations
 
+import re
+
 from amd.diff import result as R
 from amd.geom import bound
+
+_AUTO_NUMBER = re.compile(r"#\d+")
+
+
+def base_name(name):
+    """去掉 Alias 自动加的编号（#123）。真实文件里这些编号每次保存都可能变。"""
+    return _AUTO_NUMBER.sub("", name or "")
 
 
 def attribute_flags(old, new, parent_map=None):
     """与几何结论无关的附加标记。parent_map 是 旧组 NodeKey → 新组 NodeKey 的配对结果；
     给了它才能判断 REPARENTED（否则分不清“换了父组”和“父组只是改了名或挪了顺序”）。"""
     flags = []
-    if old.name != new.name:
+    if base_name(old.name) != base_name(new.name):       # 只有 # 后面的自动编号不同，不算改名
         flags.append(R.RENAMED)
     if old.layer != new.layer:
         flags.append(R.LAYER_CHANGED)

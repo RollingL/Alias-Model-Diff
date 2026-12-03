@@ -7,10 +7,62 @@ from __future__ import annotations
 
 import time
 
+import numpy as np
+
 from amd.diff import classify, result as R, sampled
 from amd.geom.deviation import DevConfig
 from amd.match import assign
 from amd.model import store
+from amd.model.snapshot import transform_point
+
+COARSE_POINTS = 200
+
+
+def _thin(a, n):
+    return a if a.shape[0] <= n else a[np.linspace(0, a.shape[0] - 1, n).astype(int)]
+
+
+def visible_points(node):
+    """节点“实际露出来的部分”上的一小批采样点（世界坐标）。裁剪曲面取可见格子中心和边界点，
+    不裁剪的取 9×9 网格；细分曲面和网格取顶点。取不到时返回 None。"""
+    from amd.geom.nurbs import Surface
+    from amd.geom.trim import MaskView
+    pts = []
+    for sd in node.surfaces:
+        S = Surface(sd, node.global_matrix)
+        if sd.trim_mask is not None:
+            mk = MaskView(sd)
+            cu, cv = mk.active_centres()
+            uv = np.concatenate([np.stack([cu, cv], axis=1), mk.buv]) if cu.size or mk.buv.size else np.zeros((0, 2))
+            if uv.shape[0] == 0:
+                continue
+            uv = _thin(uv, COARSE_POINTS)
+            pts.append(S.point(np.clip(uv[:, 0], S.u0, S.u1), np.clip(uv[:, 1], S.v0, S.v1)))
+        else:
+            t = np.linspace(0.0, 1.0, 9)
+            uu, vv = np.meshgrid(S.u0 + (S.u1 - S.u0) * t, S.v0 + (S.v1 - S.v0) * t, indexing="ij")
+            pts.append(S.point(uu.ravel(), vv.ravel()))
+    raw = node.subdiv.points() if node.subdiv is not None else (node.mesh.points() if node.mesh is not None else [])
+    if raw:
+        pts.append(_thin(np.array([transform_point(p, node.global_matrix) for p in raw]), COARSE_POINTS))
+    return np.concatenate(pts) if pts else None
+
+
+def make_describe(load_old, load_new):
+    def describe(olds, news):
+        for nodes, load in ((olds, load_old), (news, load_new)):
+            for n in nodes:
+                full = load(n.key) if load is not None else n
+                try:
+                    P = visible_points(full) if full is not None else None
+                except Exception:
+                    P = None
+                if P is not None and P.shape[0]:
+                    n.coarse_pts = P
+                    lo, hi = P.min(axis=0), P.max(axis=0)
+                    n.bbox_world = tuple(float(x) for x in lo) + tuple(float(x) for x in hi)
+                    n.centroid_world = tuple(float(x) for x in P.mean(axis=0))
+    return describe
 
 
 def diff_nodes(old_nodes, new_nodes, cfg, load_old=None, load_new=None, progress=None):
@@ -20,7 +72,8 @@ def diff_nodes(old_nodes, new_nodes, cfg, load_old=None, load_new=None, progress
     dc = DevConfig.from_config(cfg)
     dev = sampled.make_deviation(dc)
     review_margin = float(cfg["matching"].get("review_margin", 0.1))
-    m = assign.match(old_nodes, new_nodes, cfg["matching"], tuple(cfg["objects"]["compare"]))
+    m = assign.match(old_nodes, new_nodes, cfg["matching"], tuple(cfg["objects"]["compare"]),
+                     make_describe(load_old, load_new))
     t_match = time.time() - t0
     items, sampled_n = [], 0
     for k, p in enumerate(m.pairs):
@@ -67,6 +120,11 @@ def diff_snapshots(old_path, new_path, cfg, progress=None):
     """比较两份快照文件。"""
     olds = list(store.iter_nodes(old_path, with_geometry=False))
     news = list(store.iter_nodes(new_path, with_geometry=False))
-    res = diff_nodes(olds, news, cfg, lambda k: store.read_node(old_path, k), lambda k: store.read_node(new_path, k), progress)
+    ro, rn = store.Reader(old_path), store.Reader(new_path)
+    try:
+        res = diff_nodes(olds, news, cfg, ro.node, rn.node, progress)
+    finally:
+        ro.close()
+        rn.close()
     res.meta["old"], res.meta["new"] = store.read_meta(old_path), store.read_meta(new_path)
     return res

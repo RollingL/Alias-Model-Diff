@@ -154,6 +154,14 @@ def _same(a, b):
     return na, nb, diff, first
 
 
+def _unconverged_line():
+    from amd.geom import nurbs
+    s, f = nurbs.stats_summary(), textreport.fmt
+    return ("未收敛的点 %d 个（在曲面边上 %d 个）；最后一步距离减小 中位 %s / 最大 %s mm；参数移动 中位 %s / 最大 %s；"
+            "当时距离 中位 %s / 最大 %s mm" % (s["unconverged"], s["on_edge"], f(s["dec"][0], 3), f(s["dec"][1], 3),
+                                        f(s["move"][0], 3), f(s["move"][1], 3), f(s["dist"][0], 4), f(s["dist"][1], 4)))
+
+
 def _kernel_check(c, snap):
     """用真实数据抽样检验计算部分：自己比自己应为 0；平移 0.05 mm 后偏差不应超过 0.05 mm。"""
     try:
@@ -175,6 +183,7 @@ def _kernel_check(c, snap):
     c.fact("用时 %s 秒（每张比三次）；最慢一张 %s 秒" % (f(k["seconds"], 4), f(k["slowest"], 4)))
     c.fact("自比法线最大夹角 %s 度；“难”模式（换一套起点）平移后超界 %d 张，最大 %s mm，未收敛 %d 个" % (
         f(k["self_normal_max"], 3), k["hard_over"], f(k["hard_max"], 6), k["hard_unconverged"]))
+    c.fact(_unconverged_line())
     for cls, cnt in sorted(k["fail_classes"].items(), key=lambda kv: -kv[1])[:20]:
         c.fact("有问题的曲面 %d 张: %s" % (cnt, cls))
     c.fact("Alias 网格面积 / 自算面积（整张可见的裁剪曲面 %d 张）: %s ~ %s" % (
@@ -379,6 +388,10 @@ def cmd_diff(args):
                 for fl in it.flags:
                     flags[fl] = flags.get(fl, 0) + 1
             c3.fact("附加标记: %s" % json.dumps(flags, sort_keys=True))
+            c3.fact(_unconverged_line())
+            l3 = [it for it in res.items if "按位置和形状配对" in (it.note or "")]
+            c3.fact("按形状配对的 %d 对里: %s" % (len(l3), "  ".join(
+                "%s %d" % (R.STATUS_ZH[s], sum(1 for it in l3 if it.status == s)) for s in R.STATUSES if any(it.status == s for it in l3))))
             devs = [it.max_dev for it in res.items if it.max_dev is not None and it.status not in (R.UNCHANGED,)]
             c3.fact("偏差分布（毫米，不含未变化的）: %s" % _histogram(devs, cfg["tolerance"]["dist_mm"]))
             notes = {}

@@ -208,6 +208,20 @@ def iter_nodes(path, with_geometry=True, kinds=None):
         db.close()
 
 
+class Reader(object):
+    """保持数据库连接，按 NodeKey 逐个读节点（带几何）。比较流程要读成千上万个节点，不能每次都重新打开文件。"""
+
+    def __init__(self, path):
+        self.db = _open(path)
+
+    def node(self, key):
+        r = self.db.execute("SELECT * FROM nodes WHERE key=?", (".".join(str(i) for i in key),)).fetchone()
+        return _node(self.db, r, True) if r is not None else None
+
+    def close(self):
+        self.db.close()
+
+
 def read_node(path, key):
     """只读一个节点（带几何）。找不到时返回 None。"""
     db = _open(path)
