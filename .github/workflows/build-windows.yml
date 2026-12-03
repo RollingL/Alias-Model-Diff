@@ -118,12 +118,38 @@ jobs:
           if not exist smoke_bat\probe_report_part1.txt exit /b 1
           findstr /b /c:"P01 FAIL" smoke_bat\probe_report_part1.txt
 
+      - name: PyInstaller 打包 amd.exe（正式程序的命令行，目前只有提取检查）
+        run: |
+          printf 'GIT_COMMIT = "%s"\nBUILD_TIME = "%s py%s"\n' "$SHORT" "$(date -u +%Y-%m-%dT%H:%MZ)" "$PYVER" > src/amd/buildinfo.py
+          HIDDEN=""
+          for m in amd.buildinfo enum typing types inspect dataclasses pathlib functools numbers datetime \
+                   decimal fractions uuid logging threading asyncio concurrent.futures weakref copy pickle \
+                   ctypes queue collections.abc abc contextlib itertools operator warnings array string \
+                   textwrap shutil tempfile glob fnmatch csv io codecs locale signal atexit gc sqlite3; do
+            HIDDEN="$HIDDEN --hidden-import $m"
+          done
+          pyinstaller --noconfirm --clean --onedir --console --name amd \
+            --paths src --exclude-module alias_api_om $HIDDEN src/amd/app/cli.py
+          ls dist/amd | head -20
+
+      - name: 冒烟测试 amd.exe extract-check（假的 alias_api_om）
+        shell: cmd
+        env:
+          AMD_NO_PAUSE: "1"
+        run: |
+          dist\amd\amd.exe extract-check --wire smoke_demo.wire --out "%RUNNER_TEMP%\amd_ec" --fake-module tests\fakes\fake_alias_api_om.py --product-version 2027.1.0.F
+          if errorlevel 1 exit /b 1
+          findstr /b /c:"E02 PASS" "%RUNNER_TEMP%\amd_ec\extract_check_report_part1.txt"
+          if errorlevel 1 exit /b 1
+          findstr /c:"%SHORT%" "%RUNNER_TEMP%\amd_ec\extract_check_report_part1.txt"
+
       - name: 整理要拷到部署机的文件夹
         run: |
           NAME="AliasModelDiff-probe-${SHORT}-py${PYVER}-win64"
           mkdir -p "stage/$NAME"
           cp -r dist/amd_probe "stage/$NAME/amd_probe"
-          cp probes/probe_00_env.bat probes/run_probe.bat probes/run_probe2.bat "stage/$NAME/"
+          cp -r dist/amd "stage/$NAME/amd"
+          cp probes/probe_00_env.bat probes/run_probe.bat probes/run_probe2.bat probes/run_extract_check.bat "stage/$NAME/"
           mkdir -p "stage/$NAME/script_fallback"
           cp probes/amd_probe.py probes/amd_probe_buildinfo.py "stage/$NAME/script_fallback/"
           # 操作说明：文件名用英文（避免解压时中文文件名乱码），内容是带 BOM 的 UTF-8，记事本可以直接打开

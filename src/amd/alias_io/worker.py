@@ -22,6 +22,33 @@ from amd.cache.cache import file_sha256
 from amd.model import store
 
 
+def peak_memory_mb():
+    """本进程的内存峰值（MB）。取不到时返回 0。"""
+    try:
+        if os.name == "nt":
+            import ctypes
+            from ctypes import wintypes
+
+            class PMC(ctypes.Structure):
+                _fields_ = [("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD)] + [
+                    (n, ctypes.c_size_t) for n in ("PeakWorkingSetSize", "WorkingSetSize", "QuotaPeakPagedPoolUsage",
+                                                   "QuotaPagedPoolUsage", "QuotaPeakNonPagedPoolUsage",
+                                                   "QuotaNonPagedPoolUsage", "PagefileUsage", "PeakPagefileUsage")]
+            pmc = PMC()
+            pmc.cb = ctypes.sizeof(PMC)
+            k32, psapi = ctypes.windll.kernel32, ctypes.windll.psapi
+            k32.GetCurrentProcess.restype = wintypes.HANDLE
+            psapi.GetProcessMemoryInfo.argtypes = [wintypes.HANDLE, ctypes.POINTER(PMC), wintypes.DWORD]
+            if psapi.GetProcessMemoryInfo(k32.GetCurrentProcess(), ctypes.byref(pmc), pmc.cb):
+                return max(pmc.PeakWorkingSetSize, pmc.PeakPagefileUsage) / 2.0 ** 20
+            return 0.0
+        import resource
+        r = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        return r / 2.0 ** 20 if sys.platform == "darwin" else r / 1024.0
+    except Exception:
+        return 0.0
+
+
 def _emit(**kw):
     sys.stdout.write(json.dumps(kw, ensure_ascii=False) + "\n")
     sys.stdout.flush()
@@ -49,6 +76,7 @@ def run_extract(args):
         if copied and os.path.exists(path):
             os.remove(path)
     stats["total_seconds"] = time.time() - t0
+    stats["peak_memory_mb"] = peak_memory_mb()
     _emit(event="done", stats=stats)
     return 0
 

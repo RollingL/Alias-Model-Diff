@@ -172,3 +172,23 @@ def test_worker_process(tmp_path):
     assert sorted(os.listdir(str(work))) == ["a.amdsnap"]          # 临时副本和 .part 都清理掉了
     rc, lines, text = _worker(["extract", "--wire", str(src / "没有.wire"), "--out", out, "--fake-module", FAKE])
     assert rc == 1 and lines[-1]["event"] == "error" and "找不到文件" in lines[-1]["message"]
+
+
+def test_extract_check_command(tmp_path):
+    wire = str(tmp_path / "demo.wire")
+    assert subprocess.call([sys.executable, FAKE, wire, "25"]) == 0
+    out = str(tmp_path / "out")
+    if bootstrap.needs_ascii_copy(out):
+        pytest.skip("测试临时目录本身不是纯英文路径")
+    env = dict(os.environ, PYTHONPATH=os.path.join(os.path.dirname(os.path.dirname(HERE)), "src"), PYTHONUTF8="1")
+    r = subprocess.run([sys.executable, "-m", "amd.app.cli", "extract-check", "--wire", wire, "--out", out,
+                        "--fake-module", FAKE, "--product-version", FAKE_VERSION],
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, timeout=300)
+    text = r.stdout.decode("utf-8", "replace")
+    assert r.returncode == 0, text
+    with open(os.path.join(out, "extract_check_report_part1.txt"), "rb") as f:
+        rep = f.read().decode("utf-8")
+    assert "E01 PASS" in rep and "E02 PASS" in rep and "E03 PASS" in rep, rep
+    assert "不同 0 个" in rep and "曲面 25 张" in rep
+    assert "srf_" not in rep and "部件" not in rep              # 报告里不能有节点名称
+    assert not [f for f in os.listdir(out) if f.endswith((".amdsnap", ".wire", ".part"))]

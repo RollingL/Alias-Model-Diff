@@ -1,1 +1,255 @@
-"""命令行入口（占位，里程碑 M3 实现；见 docs/开发方案.md）。"""
+# -*- coding: utf-8 -*-
+"""命令行入口。目前有：
+
+  amd worker extract ...        提取工作进程（内部使用，见 amd/alias_io/worker.py）
+  amd extract-check --wire 文件.wire --out 目录
+                                里程碑 M1 的部署机验收：把同一个文件提取两遍，核对两份快照完全相同，
+                                并输出一份只有统计数字的文本报告（不含节点名称）。
+
+比较、导出等命令在后面的里程碑加入（见 docs/开发方案.md）。
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+from amd import textreport
+from amd.alias_io import bootstrap
+from amd.alias_io import worker as worker_mod
+from amd.model import store
+
+try:
+    from amd import buildinfo                      # 打包时由 CI 生成
+    GIT_COMMIT, BUILD_TIME = buildinfo.GIT_COMMIT, buildinfo.BUILD_TIME
+except ImportError:
+    GIT_COMMIT, BUILD_TIME = "dev", "-"
+
+VERSION = "0.1.0"
+
+
+def say(msg=""):
+    sys.stdout.write(msg + "\n")
+    sys.stdout.flush()
+
+
+def _self_cmd():
+    if getattr(sys, "frozen", False):
+        return [sys.executable]
+    return [sys.executable, "-m", "amd.app.cli"]
+
+
+def run_worker(args, on_event=None, timeout=None):
+    """启动提取工作进程，返回 (退出码, 最后一条 done/error 事件, 输出末尾几行)。"""
+    env = dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
+    if not getattr(sys, "frozen", False):
+        src = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        env["PYTHONPATH"] = src + os.pathsep + env.get("PYTHONPATH", "")
+    p = subprocess.Popen(_self_cmd() + ["worker"] + args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
+    last, tail = None, []
+    t0 = time.time()
+    for raw in p.stdout:
+        line = raw.decode("utf-8", "replace").rstrip()
+        if line.startswith("{"):
+            try:
+                ev = json.loads(line)
+            except ValueError:
+                ev = None
+            if ev:
+                if ev.get("event") in ("done", "error"):
+                    last = ev
+                elif on_event:
+                    on_event(ev)
+                continue
+        if line:
+            tail = (tail + [line])[-6:]
+        if timeout and time.time() - t0 > timeout:
+            p.kill()
+            tail.append("超时，已终止")
+            break
+    return p.wait(), last, tail
+
+
+def _mask_stats(path):
+    """从快照里统计裁剪和细分曲面的数据（只有数字）。"""
+    out = {"surfaces": 0, "cvs": 0, "trimmed": 0, "grid": {}, "mask_empty": 0, "boundary_pts": 0, "no_mesh": 0,
+           "mesh_tris": 0, "forms": {}, "degrees": {}, "subdivs": 0, "sd_verts": 0, "sd_faces": 0, "sd_creases": 0,
+           "sd_limit": 0, "hidden": 0, "history": 0, "instanced": 0, "layers": set(), "shaders": set(),
+           "no_geometry": {}, "depth": 0}
+    for n in store.iter_nodes(path):
+        out["depth"] = max(out["depth"], len(n.key))
+        out["hidden"] += 0 if n.visible else 1
+        out["history"] += 1 if n.has_history else 0
+        out["instanced"] += 1 if n.instanced else 0
+        if n.layer is not None:
+            out["layers"].add(n.layer)
+        if n.shader is not None:
+            out["shaders"].add(n.shader)
+        if n.kind in ("surface", "shell", "face", "subdiv") and not n.has_geometry():
+            out["no_geometry"][n.kind] = out["no_geometry"].get(n.kind, 0) + 1
+        for s in n.surfaces:
+            out["surfaces"] += 1
+            out["cvs"] += s.nu * s.nv
+            k = "%s/%s" % (s.u_form, s.v_form)
+            out["forms"][k] = out["forms"].get(k, 0) + 1
+            k = "%d/%d" % (s.u_degree, s.v_degree)
+            out["degrees"][k] = out["degrees"].get(k, 0) + 1
+            if s.trimmed:
+                out["trimmed"] += 1
+                m = s.trim_mask
+                if m is None:
+                    continue
+                out["grid"][str(m.grid)] = out["grid"].get(str(m.grid), 0) + 1
+                out["mask_empty"] += 1 if m.active_count() == 0 else 0
+                out["boundary_pts"] += len(m.boundary) // 2
+                if m.mesh_area is None:
+                    out["no_mesh"] += 1
+                else:
+                    out["mesh_tris"] += m.mesh_tris or 0
+        if n.subdiv is not None:
+            out["subdivs"] += 1
+            out["sd_verts"] += len(n.subdiv.verts) // 3
+            out["sd_faces"] += len(n.subdiv.face_counts)
+            out["sd_creases"] += len(n.subdiv.creases)
+            out["sd_limit"] += len(n.subdiv.limit_surfaces)
+    out["layers"], out["shaders"] = len(out["layers"]), len(out["shaders"])
+    return out
+
+
+def _note_summary(notes):
+    """把备注按内容归类计数；数字换成 N，不带节点名称。"""
+    out = {}
+    for texts in (notes or {}).values():
+        for t in texts:
+            k = re.sub(r"\d+", "N", t)[:90]
+            out[k] = out.get(k, 0) + 1
+    return out
+
+
+def _same(a, b):
+    """逐个节点比较两份快照，返回 (节点数a, 节点数b, 不同的节点数, 第一处不同的说明)。"""
+    na = nb = diff = 0
+    first = ""
+    ia, ib = store.iter_nodes(a), store.iter_nodes(b)
+    while True:
+        x, y = next(ia, None), next(ib, None)
+        if x is None and y is None:
+            break
+        na += x is not None
+        nb += y is not None
+        if x != y:
+            diff += 1
+            if not first and x is not None and y is not None:
+                fields = [f for f in ("key", "kind", "fp_world", "fp_local", "local_matrix", "global_matrix", "layer",
+                                      "shader", "visible", "surfaces", "subdiv") if getattr(x, f) != getattr(y, f)]
+                first = "第 %d 个节点（%s）不同的项: %s" % (na, x.kind, ",".join(fields))
+    return na, nb, diff, first
+
+
+def cmd_extract_check(args):
+    out = os.path.abspath(args.out)
+    os.makedirs(out, exist_ok=True)
+    if bootstrap.needs_ascii_copy(out):
+        say("输出目录不能含中文或空格：%s" % out)
+        return 2
+    if not os.path.isfile(args.wire):
+        say("找不到文件：%s" % args.wire)
+        return 2
+    rep = textreport.Report("AMD-EXTRACT", "amd %s" % VERSION, GIT_COMMIT, BUILD_TIME)
+    mb = os.path.getsize(args.wire) / 2.0 ** 20
+    rep.header("文件 %s MB | Python %d.%d.%d" % ((textreport.fmt(mb, 4),) + sys.version_info[:3]))
+    c1 = rep.check("E01", "提取")
+    c2 = rep.check("E02", "两次提取是否完全相同")
+    c3 = rep.check("E03", "数据统计")
+    base = ["extract", "--wire", args.wire, "--work-dir", out, "--alias-dir", args.alias_dir,
+            "--product-key", args.product_key, "--product-version", args.product_version]
+    if args.fake_module:
+        base += ["--fake-module", args.fake_module]
+    snaps, stats = [], []
+    for i in (1, 2):
+        say("[%d/3] 第 %d 次提取 ..." % (i, i))
+        p = os.path.join(out, "check_%d.amdsnap" % i)
+        state = {"t": 0.0}
+
+        def on_event(ev):
+            if time.time() - state["t"] > 2:
+                state["t"] = time.time()
+                say("      %s %s" % (ev.get("stage"), ev.get("done")))
+        rc, last, tail = run_worker(base + ["--out", p], on_event)
+        if rc != 0 or not last or last.get("event") != "done":
+            c1.set("FAIL", "第 %d 次提取失败（退出码 %s）" % (i, rc))
+            c1.detail((last or {}).get("message") or "工作进程没有给出错误说明，可能是 Alias 库内部崩溃")
+            c1.detail(tail)
+            break
+        snaps.append(p)
+        stats.append(last["stats"])
+    if len(snaps) == 2:
+        s = stats[0]
+        ok = s["errors"] == 0
+        c1.set("PASS" if ok else "WARN", "节点 %d 个，读取出错 %d 处；两次用时 %s / %s 秒，内存峰值 %s MB" % (
+            s["nodes"], s["errors"], textreport.fmt(stats[0]["total_seconds"], 4),
+            textreport.fmt(stats[1]["total_seconds"], 4), textreport.fmt(max(x["peak_memory_mb"] for x in stats), 5)))
+        c1.fact("各类节点数: %s" % json.dumps(s["kinds"], ensure_ascii=False, sort_keys=True))
+        c1.fact("打开文件 %s 秒；读取+撒点+网格化+写快照 %s 秒；快照文件 %s MB" % (
+            textreport.fmt(s["open_seconds"], 4), textreport.fmt(s["seconds"], 4),
+            textreport.fmt(os.path.getsize(snaps[0]) / 2.0 ** 20, 4)))
+        c1.fact("暂不读取几何的节点: %s" % json.dumps(s["unsupported"], ensure_ascii=False, sort_keys=True))
+        for k, v in sorted(_note_summary(s["notes"]).items(), key=lambda kv: -kv[1])[:25]:
+            c1.fact("备注 %d 处: %s" % (v, k))
+        say("[3/3] 核对两份快照 ...")
+        na, nb, diff, first = _same(snaps[0], snaps[1])
+        c2.set("PASS" if diff == 0 and na == nb else "FAIL", "节点 %d / %d，不同 %d 个" % (na, nb, diff))
+        if first:
+            c2.detail(first)
+        m = _mask_stats(snaps[0])
+        c3.set("PASS", "曲面 %d 张（裁剪 %d），细分曲面 %d 个" % (m["surfaces"], m["trimmed"], m["subdivs"]))
+        c3.fact("控制点总数 %d；阶数分布 %s；form 分布 %s" % (
+            m["cvs"], json.dumps(dict(sorted(m["degrees"].items(), key=lambda kv: -kv[1])[:8])), json.dumps(m["forms"])))
+        c3.fact("裁剪: 撒点网格分布 %s；没有可见点的 %d 张；边界点共 %d 个；没取到网格面积的 %d 张；网格三角形共 %d 个" % (
+            json.dumps(m["grid"], sort_keys=True), m["mask_empty"], m["boundary_pts"], m["no_mesh"], m["mesh_tris"]))
+        c3.fact("细分曲面: 顶点 %d 面 %d 折痕边 %d 极限曲面片 %d" % (m["sd_verts"], m["sd_faces"], m["sd_creases"], m["sd_limit"]))
+        c3.fact("结构: 最大深度 %d；图层 %d 个；材质 %d 种；隐藏 %d；带历史 %d；实例 %d；没读到几何的 %s" % (
+            m["depth"], m["layers"], m["shaders"], m["hidden"], m["history"], m["instanced"],
+            json.dumps(m["no_geometry"], sort_keys=True)))
+        if not args.keep:
+            for p in snaps:
+                os.remove(p)
+    paths = rep.write(out, "extract_check_report")
+    say("")
+    with open(paths[0], "r", encoding="utf-8") as f:
+        say(f.read())
+    say("报告: %s" % paths[0])
+    say("请用记事本打开它，全选复制，贴回开发会话。")
+    return 0
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(errors="replace")
+            except Exception:
+                pass
+    if argv[:1] == ["worker"]:
+        return worker_mod.main(argv[1:])
+    ap = argparse.ArgumentParser(prog="amd", description="Alias Model Diff")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    ec = sub.add_parser("extract-check", help="把一个 .wire 提取两遍并核对（部署机验收用）")
+    ec.add_argument("--wire", required=True)
+    ec.add_argument("--out", required=True, help="输出目录（纯英文路径）")
+    ec.add_argument("--alias-dir", default="auto")
+    ec.add_argument("--product-key", default=bootstrap.DEFAULT_PRODUCT_KEY)
+    ec.add_argument("--product-version", default=bootstrap.DEFAULT_PRODUCT_VERSION)
+    ec.add_argument("--keep", action="store_true", help="保留两份快照文件")
+    ec.add_argument("--fake-module", default="", help=argparse.SUPPRESS)
+    args = ap.parse_args(argv)
+    return cmd_extract_check(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

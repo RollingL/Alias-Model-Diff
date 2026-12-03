@@ -31,3 +31,4 @@ venv/
 Thumbs.db
 synth_out/
 stubs_part*.txt
+src/amd/buildinfo.py
