@@ -131,6 +131,7 @@ API_SYMBOLS = [
     ('AlFaceNode.convert_to_trimmed_surface', '可选', [('world_space',)]),
     ('AlSubdivNode.subdiv', '必需', [()]),
     ('AlCurveNode.curve', '可选', [(), ('tm',)]),
+    ('AlDagNode.as_mesh_node_ptr', '可选', [()]),
     ('AlMeshNode.mesh', '可选', [()]),
     ('AlSurface.u_degree', '必需', [()]),
     ('AlSurface.v_degree', '必需', [()]),

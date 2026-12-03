@@ -583,8 +583,9 @@ class AlSubdiv(AlObject):
     def number_of_creased_edges(self):
         return len(self._d["sub"]["creases"])
 
-    def read_vertices(self):
-        return list(self._d["sub"]["verts"])
+    def read_vertices(self):                  # 探针结论：给出的是世界坐标
+        t, v = _global_t(self._d), self._d["sub"]["verts"]
+        return [v[i] + t[i % 3] for i in range(len(v))]
 
     def read_face_vertex_counts(self):
         return list(self._d["sub"]["counts"])

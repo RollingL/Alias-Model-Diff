@@ -63,6 +63,11 @@ def _hash_surface(h, s, matrix, quantum):
         for (u, v, w) in t.cps:
             flat.extend((_sig((u - u0) / us, 9), _sig((v - v0) / vs, 9), _sig(w)))
         _put_floats(h, flat)
+    m = s.trim_mask
+    if m is not None:        # 网格面积不进指纹：它只是兜底检查用的近似值
+        h.update(("M|%d|%d|" % (m.grid, len(m.boundary) // 2)).encode())
+        h.update(bytes(m.mask))
+        _put_floats(h, [round(x, 7) for x in m.boundary])
 
 
 def _hash_subdiv(h, sd, matrix, quantum):
@@ -76,6 +81,8 @@ def _hash_subdiv(h, sd, matrix, quantum):
     _put_ints(h, ints)
     for a, b, wt in sorted(sd.creases):
         h.update(struct.pack("<qqd", a, b, _sig(wt)))
+    if sd.crease_weight_bag:
+        _put_floats(h, [_sig(w) for w in sorted(sd.crease_weight_bag)])
 
 
 def fingerprint(node, world=True, quantum=DEFAULT_QUANTUM_MM):

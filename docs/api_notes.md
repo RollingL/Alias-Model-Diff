@@ -134,6 +134,7 @@
 | `AlFaceNode.convert_to_trimmed_surface` | `(world_space=False) -> AlSurface` | 可选 | 把平面转换成裁剪曲面（平面按曲面处理时可用） | [AlFaceNode](https://help.autodesk.com/view/ALIAS/2027/ENU/?guid=alias_api.AlFaceNode) | 已确认 |
 | `AlSubdivNode.subdiv` | `() -> AlSubdiv` | 必需 | 取细分曲面几何（AlSubdivNode 继承自 AlGroupNode） | [AlSubdivNode](https://help.autodesk.com/view/ALIAS/2027/ENU/?guid=alias_api.AlSubdivNode) | 已确认 |
 | `AlCurveNode.curve` | `() -> AlCurve / (tm) -> AlCurve` | 可选 | 取曲线几何（v1 只计数） | [AlCurveNode](https://help.autodesk.com/view/ALIAS/2027/ENU/?guid=alias_api.AlCurveNode) | 已确认 |
+| `AlDagNode.as_mesh_node_ptr` | `() -> AlMeshNode` | 可选 | 把网格化返回的节点向下转换成网格节点（返回的已经是 AlMeshNode 时不需要） | 安装目录存根 `stubs/alias_api_om`（文档无单独核对） | 已确认 |
 | `AlMeshNode.mesh` | `() -> AlMesh` | 可选 | 取网格几何（v1 只计数） | [AlMeshNode](https://help.autodesk.com/view/ALIAS/2027/ENU/?guid=alias_api.AlMeshNode) | 已确认 |
 
 ## 6. AlSurface 与控制点

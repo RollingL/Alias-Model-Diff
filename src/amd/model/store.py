@@ -12,7 +12,7 @@ import os
 import sqlite3
 import struct
 
-from amd.model.snapshot import SCHEMA_VERSION, NodeRecord, Snapshot, SubdivData, SurfaceData, TrimCurve
+from amd.model.snapshot import SCHEMA_VERSION, NodeRecord, Snapshot, SubdivData, SurfaceData, TrimCurve, TrimMask
 
 BATCH = 1000
 
@@ -30,8 +30,12 @@ CREATE TABLE surfaces (
 CREATE TABLE trim_curves (
   node_id INTEGER NOT NULL, surf_idx INTEGER NOT NULL, idx INTEGER NOT NULL, degree INTEGER, knots BLOB, cps BLOB,
   PRIMARY KEY (node_id, surf_idx, idx));
+CREATE TABLE trim_masks (
+  node_id INTEGER NOT NULL, surf_idx INTEGER NOT NULL, grid INTEGER, mask BLOB, boundary BLOB,
+  mesh_area REAL, mesh_tris INTEGER, PRIMARY KEY (node_id, surf_idx));
 CREATE TABLE subdivs (
-  node_id INTEGER PRIMARY KEY, verts BLOB, face_counts BLOB, face_indices BLOB, crease_edges BLOB, crease_weights BLOB);
+  node_id INTEGER PRIMARY KEY, verts BLOB, face_counts BLOB, face_indices BLOB, crease_edges BLOB, crease_weights BLOB,
+  crease_weight_bag BLOB);
 CREATE INDEX nodes_fp_world ON nodes (fp_world);
 CREATE INDEX nodes_kind ON nodes (kind);
 """
@@ -82,6 +86,10 @@ class SnapshotWriter(object):
         if owner == "node":
             self.db.executemany("INSERT INTO trim_curves VALUES (?,?,?,?,?,?)", [
                 (nid, idx, j, t.degree, _f(t.knots), _f(x for cp in t.cps for x in cp)) for j, t in enumerate(s.trim_curves)])
+            m = s.trim_mask
+            if m is not None:
+                self.db.execute("INSERT INTO trim_masks VALUES (?,?,?,?,?,?,?)", (
+                    nid, idx, m.grid, bytes(m.mask), _f(m.boundary), m.mesh_area, m.mesh_tris))
 
     def add(self, n):
         n.validate()
@@ -96,9 +104,9 @@ class SnapshotWriter(object):
             self._surface(nid, "node", i, s)
         sd = n.subdiv
         if sd is not None:
-            self.db.execute("INSERT INTO subdivs VALUES (?,?,?,?,?,?)", (
+            self.db.execute("INSERT INTO subdivs VALUES (?,?,?,?,?,?,?)", (
                 nid, _f(sd.verts), _i(sd.face_counts), _i(sd.face_indices),
-                _i(x for c in sd.creases for x in c[:2]), _f(c[2] for c in sd.creases)))
+                _i(x for c in sd.creases for x in c[:2]), _f(c[2] for c in sd.creases), _f(sd.crease_weight_bag)))
             for i, s in enumerate(sd.limit_surfaces):
                 self._surface(nid, "limit", i, s)
         if self.count % BATCH == 0:
@@ -154,6 +162,10 @@ def _load_surfaces(db, nid, owner):
                                 (nid, r[0])).fetchall():
                 c = _uf(t[2])
                 s.trim_curves.append(TrimCurve(t[0], _uf(t[1]), [tuple(c[i:i + 3]) for i in range(0, len(c), 3)]))
+            m = db.execute("SELECT grid,mask,boundary,mesh_area,mesh_tris FROM trim_masks WHERE node_id=? AND surf_idx=?",
+                           (nid, r[0])).fetchone()
+            if m is not None:
+                s.trim_mask = TrimMask(m[0], bytes(m[1]), _uf(m[2]), m[3], m[4])
         out.append(s)
     return out
 
@@ -167,12 +179,12 @@ def _node(db, r, with_geometry):
         centroid_world=tuple(_uf(r[17])) if r[17] else None)
     if with_geometry:
         n.surfaces = _load_surfaces(db, r[0], "node")
-        sd = db.execute("SELECT verts,face_counts,face_indices,crease_edges,crease_weights FROM subdivs WHERE node_id=?",
+        sd = db.execute("SELECT verts,face_counts,face_indices,crease_edges,crease_weights,crease_weight_bag FROM subdivs WHERE node_id=?",
                         (r[0],)).fetchone()
         if sd is not None:
             e, w = _ui(sd[3]), _uf(sd[4])
             n.subdiv = SubdivData(_uf(sd[0]), _ui(sd[1]), _ui(sd[2]), [(e[2 * i], e[2 * i + 1], w[i]) for i in range(len(w))],
-                                  _load_surfaces(db, r[0], "limit"))
+                                  _load_surfaces(db, r[0], "limit"), _uf(sd[5]))
     return n
 
 

@@ -53,7 +53,7 @@ def test_roundtrip_exact(tmp_path):
     store.write_snapshot(p, snap)
     back = store.read_snapshot(p)
     assert back.nodes == snap.nodes          # float64 原样往返，一位不差
-    assert back.meta["source"] == "a.wire" and back.meta["node_count"] == 5 and back.meta["schema_version"] == 1
+    assert back.meta["source"] == "a.wire" and back.meta["node_count"] == 5 and back.meta["schema_version"] == 2
     light = list(store.iter_nodes(p, with_geometry=False))
     assert [n.key for n in light] == [n.key for n in snap.nodes] and not any(n.has_geometry() for n in light)
     assert light[1].fp_world == snap.nodes[1].fp_world and light[1].bbox_world == snap.nodes[1].bbox_world

@@ -37,6 +37,9 @@
 | `src/amd/diff/classify.py` | 已配对对象的快速分类（需要采样比较的部分留待后续） |
 | `src/amd/parts/parts.py` | 零件定义和新旧版本间的零件迁移 |
 | `src/amd/export/plan.py` | 导出计划（选哪些对象、导出后如何核对），不含真正写文件 |
+| `src/amd/alias_io/bootstrap.py` | 找到并加载 Alias 的接口库、设置许可证；中文路径自动复制到英文临时路径 |
+| `src/amd/alias_io/extract.py` | 把 .wire 提取成快照：曲面、细分曲面、裁剪的可见区域图和网格面积 |
+| `src/amd/alias_io/worker.py` | 提取用的独立进程入口（界面和计算进程不直接加载 Alias） |
 | `tools/synth_snapshot.py` | 不需要 Alias 就能生成 S01–S23 的合成快照和标准答案 |
 
 ## 开发往返流程

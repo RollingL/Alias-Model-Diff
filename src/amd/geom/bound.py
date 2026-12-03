@@ -14,6 +14,7 @@ import math
 from amd.model.snapshot import transform_point
 
 KNOT_REL_TOL = 1e-12
+MASK_BOUNDARY_TOL = 1e-7        # 边界点（归一化参数）视为相同的容差
 WEIGHT_REL_TOL = 1e-12
 
 
@@ -41,6 +42,14 @@ def same_trims_surface(a, b):
         if s.degree != t.degree or not _close_seq(s.knots, t.knots, KNOT_REL_TOL):
             return False
         if not _close_seq([x for c in s.cps for x in c], [x for c in t.cps for x in c], 1e-12):
+            return False
+    ma, mb = a.trim_mask, b.trim_mask
+    if (ma is None) != (mb is None):
+        return False
+    if ma is not None:
+        if ma.grid != mb.grid or bytes(ma.mask) != bytes(mb.mask) or len(ma.boundary) != len(mb.boundary):
+            return False
+        if any(abs(x - y) > MASK_BOUNDARY_TOL for x, y in zip(ma.boundary, mb.boundary)):
             return False
     return True
 

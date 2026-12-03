@@ -19,7 +19,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 KINDS = ("group", "surface", "shell", "face", "subdiv", "curve", "mesh", "other")
 GEOMETRY_KINDS = ("surface", "shell", "face", "subdiv")          # 第一版参与比较的类型
 FORMS = ("open", "closed", "periodic")
@@ -58,6 +58,35 @@ class TrimCurve:
 
 
 @dataclass
+class TrimMask:
+    """裁剪曲面的“可见区域图”（开发方案第 6.4 节，撒点为主、网格兜底）。
+
+    grid:     每个方向的格子数 G。
+    mask:     G*G 个字节，下标 iu*G+iv，1 表示格子中心在可见区域里。格子中心的参数值是
+              u0 + (u1-u0)*(iu+0.5)/G，其中 u0、u1 是节点向量的首尾值。
+    boundary: 边界点，按 (u, v, u, v, ...) 摊平，参数已归一化到 0..1。相邻两个格子状态不同时，
+              在它们之间二分得到。先是沿 U 方向找到的点（按 iv、iu 的顺序），再是沿 V 方向的。
+    mesh_area / mesh_tris: Alias 网格化后的面积（世界坐标，平方毫米）和三角形数，取不到时为 None。
+    """
+    grid: int
+    mask: bytes
+    boundary: List[float] = field(default_factory=list)
+    mesh_area: Optional[float] = None
+    mesh_tris: Optional[int] = None
+
+    def active_count(self):
+        return sum(1 for b in self.mask if b)
+
+    def validate(self):
+        if self.grid < 1 or len(self.mask) != self.grid * self.grid:
+            raise ValueError("可见区域图的长度应为 grid*grid")
+        if any(b not in (0, 1) for b in self.mask):
+            raise ValueError("可见区域图只能是 0 或 1")
+        if len(self.boundary) % 2:
+            raise ValueError("边界点数组长度应为偶数")
+
+
+@dataclass
 class SurfaceData:
     """一张 NURBS 曲面（标准形式，局部坐标，毫米）。"""
     u_degree: int
@@ -70,7 +99,8 @@ class SurfaceData:
     u_form: str = "open"
     v_form: str = "open"
     trimmed: bool = False
-    trim_curves: List[TrimCurve] = field(default_factory=list)
+    trim_curves: List[TrimCurve] = field(default_factory=list)      # 只有合成数据才有；真实文件读不到
+    trim_mask: Optional[TrimMask] = None                             # 真实文件的裁剪数据
 
     def cv(self, iu, iv):
         o = (iu * self.nv + iv) * 4
@@ -103,6 +133,8 @@ class SurfaceData:
             raise ValueError("form 只能是 %s" % (FORMS,))
         for t in self.trim_curves:
             t.validate()
+        if self.trim_mask is not None:
+            self.trim_mask.validate()
 
 
 @dataclass
@@ -113,6 +145,7 @@ class SubdivData:
     face_indices: List[int]                         # 各个面的顶点下标，首尾相接
     creases: List[Tuple[int, int, float]] = field(default_factory=list)      # (顶点 a, 顶点 b, 权重 0..1)，a < b
     limit_surfaces: List[SurfaceData] = field(default_factory=list)          # 能取到极限曲面时才有
+    crease_weight_bag: List[float] = field(default_factory=list)             # Alias 报告的全部折痕权重（排序后），无法逐边对应时用它比较
 
     def points(self):
         v = self.verts

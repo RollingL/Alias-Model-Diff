@@ -1,1 +1,81 @@
-"""工作进程入口（占位，里程碑 M1/M4 实现；见 docs/开发方案.md）。"""
+# -*- coding: utf-8 -*-
+"""提取工作进程的入口（开发方案第 4 节：界面和计算进程不加载 Alias，由这个子进程去做）。
+
+用法:  python -m amd.alias_io.worker extract --wire 文件.wire --out 快照.amdsnap --work-dir 临时目录
+
+每个进程只处理一个文件。标准输出每行一个 JSON：
+  {"event": "progress", "stage": "open" | "read" | "mesh" | "write", "done": 数量, "total": 数量}
+  {"event": "done", "stats": {...}}      成功
+  {"event": "error", "message": "..."}   失败（同时退出码为 1）
+只用标准库。
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import time
+
+from amd.alias_io import bootstrap, extract
+from amd.cache.cache import file_sha256
+from amd.model import store
+
+
+def _emit(**kw):
+    sys.stdout.write(json.dumps(kw, ensure_ascii=False) + "\n")
+    sys.stdout.flush()
+
+
+def run_extract(args):
+    t0 = time.time()
+    work = args.work_dir or os.path.dirname(os.path.abspath(args.out))
+    path, copied = bootstrap.safe_input_path(args.wire, work, "input_%d.wire" % os.getpid())
+    try:
+        A = bootstrap.start(args.alias_dir, args.product_key, args.product_version, args.fake_module)
+        _emit(event="progress", stage="open", done=0, total=0)
+        bootstrap.open_wire(A, path)
+        t_open = time.time() - t0
+        meta = {"source": os.path.basename(args.wire), "source_sha256": file_sha256(args.wire),
+                "source_bytes": os.path.getsize(args.wire), "unit": "mm"}
+        tmp = args.out + ".part"
+        with store.SnapshotWriter(tmp, meta) as w:
+            stats = extract.extract(A, w, extract.Options(trim_mesh=not args.no_mesh, subdiv_limit=not args.no_limit),
+                                    lambda done, total, stage: _emit(event="progress", stage=stage, done=done, total=total))
+            stats["open_seconds"] = t_open
+            w.set_meta("stats", stats)
+        os.replace(tmp, args.out)
+    finally:
+        if copied and os.path.exists(path):
+            os.remove(path)
+    stats["total_seconds"] = time.time() - t0
+    _emit(event="done", stats=stats)
+    return 0
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="amd.alias_io.worker")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    ex = sub.add_parser("extract", help="把一个 .wire 文件提取成快照")
+    ex.add_argument("--wire", required=True)
+    ex.add_argument("--out", required=True)
+    ex.add_argument("--work-dir", default="")
+    ex.add_argument("--alias-dir", default="auto")
+    ex.add_argument("--product-key", default=bootstrap.DEFAULT_PRODUCT_KEY)
+    ex.add_argument("--product-version", default=bootstrap.DEFAULT_PRODUCT_VERSION)
+    ex.add_argument("--no-mesh", action="store_true", help="不做网格面积兜底")
+    ex.add_argument("--no-limit", action="store_true", help="不读细分曲面的极限曲面")
+    ex.add_argument("--fake-module", default="", help=argparse.SUPPRESS)
+    args = ap.parse_args(argv)
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
+    try:
+        return run_extract(args)
+    except Exception as e:
+        _emit(event="error", message="%s" % e if isinstance(e, bootstrap.AliasError) else "%s: %s" % (type(e).__name__, e))
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
