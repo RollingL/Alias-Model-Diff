@@ -87,6 +87,16 @@ def max_cv_displacement_world(old, new):
     return worst
 
 
+def max_cv_displacement_world_surfaces(surfs_a, matrix_a, surfs_b, matrix_b):
+    """同上，直接给曲面列表和矩阵。结构不同（控制点数不同）时返回 None。"""
+    if len(surfs_a) != len(surfs_b) or any(len(x.cvs) != len(y.cvs) for x, y in zip(surfs_a, surfs_b)):
+        return None
+    worst = 0.0
+    for x, y in zip(surfs_a, surfs_b):
+        worst = max(worst, _max_disp(x.points(), matrix_a, y.points(), matrix_b))
+    return worst
+
+
 def same_subdiv_topology(a, b):
     """细分曲面的拓扑（顶点数、面列表）和折痕是否都相同。"""
     if len(a.verts) != len(b.verts) or a.face_counts != b.face_counts or a.face_indices != b.face_indices:

@@ -1,1 +1,381 @@
-"""geom.deviation（占位，里程碑 M2 实现；见 docs/开发方案.md）。"""
+# -*- coding: utf-8 -*-
+"""偏差计算（开发方案第 6.4 节）：两组曲面之间到底差了多少毫米。
+
+做法：在一边的曲面上取采样点（只取可见区域里的），投影到另一边的基础面上量距离；两个方向各做
+一遍，取较大的。裁剪边界另外用提取阶段记下的边界点来比较。所有量都在世界坐标（毫米）下计算。
+
+投影得到的距离永远是“到对方曲面某一点的距离”，所以即使迭代没有收敛，它也只会偏大、不会偏小：
+最坏情况是把没变的报成变了（同时 unconverged 计数不为 0，上层会标记待复核），不会漏报。
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import List, Optional
+
+import numpy as np
+from scipy.spatial import cKDTree
+
+from amd.geom import bound, sampling
+from amd.geom.nurbs import Surface
+from amd.geom.trim import MaskView
+
+INF = float("inf")
+
+
+@dataclass
+class DevConfig:
+    dist_tol: float = 0.01
+    angle_tol: float = 0.1                  # 度
+    boundary_tol: float = 0.01
+    per_span: int = 4
+    max_spacing: float = 2.0
+    refine_band: tuple = (0.5, 1.0)
+    refine_factor: int = 4
+    max_points: int = 200000
+
+    @classmethod
+    def from_config(cls, cfg):
+        t, s = cfg["tolerance"], cfg["sampling"]
+        return cls(float(t["dist_mm"]), float(t["angle_deg"]), float(t["boundary_mm"]), int(s["per_span"]),
+                   float(s["max_spacing_mm"]), tuple(s["refine_band"]), int(s["refine_factor"]))
+
+
+@dataclass
+class Metrics:
+    base_max: float = 0.0
+    base_rms: float = 0.0
+    base_p95: float = 0.0
+    visible_max: float = 0.0
+    normal_max: float = 0.0                 # 度
+    boundary_max: Optional[float] = None    # None 表示两边都没有裁剪边界点
+    boundary_upper: Optional[float] = None  # 同一条网格线上边界点的最大位移；是 boundary_max 的可靠上界
+    boundary_approx: bool = False           # 边界比较是近似的（参数化不同，或边界形状变了）
+    boundary_resolution: float = 0.0        # 近似比较时边界点的典型间距（毫米），即结果的不确定范围
+    normal_flipped: bool = False
+    samples: int = 0
+    unconverged: int = 0
+    refined: bool = False
+    capped: bool = False                    # 采样点数碰到上限
+    area_suspect: bool = False              # 可见区域图一致但网格面积不一致（比格子还小的孔或缺口）
+    worst_point: Optional[tuple] = None     # base_max 所在的世界坐标
+    notes: List[str] = field(default_factory=list)
+
+    @property
+    def needs_review(self):
+        return bool(self.unconverged or self.area_suspect or self.notes)
+
+
+class _Side(object):
+    """一边的全部曲面，以及投影、边界查询用的索引。"""
+
+    def __init__(self, surfaces, matrix):
+        self.data = list(surfaces)
+        self.S = [Surface(sd, matrix) for sd in self.data]
+        self.masks = [MaskView(sd) if sd.trim_mask is not None else None for sd in self.data]
+        self.no_trim_data = any(sd.trimmed and sd.trim_mask is None for sd in self.data)
+        ids, us, vs, pts = [], [], [], []
+        for i, S in enumerate(self.S):
+            u, v = S.span_grid(3)
+            ids.append(np.full(u.size, i)); us.append(u); vs.append(v); pts.append(S.point(u, v))
+        self.seed_id, self.seed_u, self.seed_v = np.concatenate(ids), np.concatenate(us), np.concatenate(vs)
+        self.seed_tree = cKDTree(np.concatenate(pts))
+        b = [S.point(m.buv[:, 0], m.buv[:, 1]) for S, m in zip(self.S, self.masks) if m is not None and m.buv.size]
+        self.bpts = np.concatenate(b) if b else np.zeros((0, 3))
+        self.btree = cKDTree(self.bpts) if self.bpts.shape[0] else None
+        self._vis_tree = None
+
+    def project(self, P, dist_tol):
+        """返回 (距离, 曲面序号, u, v, 收敛标记)。先从最近的种子点出发；没收敛或距离偏大的点，
+        再从另外几个种子点出发各试一次，取最小的。"""
+        m = P.shape[0]
+        k = min(4, self.seed_id.size)
+        _, nn = self.seed_tree.query(P, k=k)
+        nn = nn.reshape(m, k)
+        best = np.full(m, INF)
+        bi, bu, bv = np.zeros(m, dtype=int), np.zeros(m), np.zeros(m)
+        conv = np.zeros(m, dtype=bool)
+        todo = np.arange(m)
+        for r in range(k):
+            if todo.size == 0:
+                break
+            seed = nn[todo, r]
+            sid = self.seed_id[seed]
+            for i in np.unique(sid):
+                sel = todo[sid == i]
+                sd = seed[sid == i]
+                u, v, d, ok = self.S[i].project(P[sel], self.seed_u[sd], self.seed_v[sd])
+                better = d < best[sel]
+                w = sel[better]
+                best[w], bi[w], bu[w], bv[w] = d[better], i, u[better], v[better]
+                conv[w] = ok[better]
+            todo = todo[(~conv[todo]) | (best[todo] > 0.5 * dist_tol)]
+        return best, bi, bu, bv, conv
+
+    def state(self, i, u, v):
+        """投影点落在对方可见区域图的什么位置：+1 肯定可见，-1 肯定不可见，0 说不准。"""
+        out = np.ones(u.shape[0], dtype=np.int8)
+        for k, mk in enumerate(self.masks):
+            sel = i == k
+            if mk is not None and sel.any():
+                out[sel] = mk.state(u[sel], v[sel])
+        return out
+
+    def dist_to_visible(self, P):
+        """点到可见区域的近似距离：到最近的边界点；没有边界点就到最近的可见格子中心。"""
+        if self.btree is not None:
+            return self.btree.query(P)[0]
+        if self._vis_tree is None:
+            pts = [S.point(*m.active_centres()) for S, m in zip(self.S, self.masks) if m is not None and m.m.any()]
+            self._vis_tree = cKDTree(np.concatenate(pts)) if pts else False
+        return self._vis_tree.query(P)[0] if self._vis_tree else np.full(P.shape[0], INF)
+
+
+def _samples(side, cfg):
+    """一边的全部采样点：(曲面序号, u, v, 步长 hu, 步长 hv, capped)。裁剪曲面只留可见格子里的点，
+    再补上所有可见格子的中心（防止可见区域比采样间距还小）。"""
+    out, capped = [], False
+    for i, (S, mk) in enumerate(zip(side.S, side.masks)):
+        u, v, c = sampling.sample_surface(S, cfg.per_span, cfg.max_spacing, cfg.max_points)
+        capped = capped or c
+        n_u = max(1, np.unique(u).size)
+        n_v = max(1, np.unique(v).size)
+        hu, hv = (S.u1 - S.u0) / n_u, (S.v1 - S.v0) / n_v
+        if mk is not None:
+            keep = mk.active(u, v)
+            cu, cv = mk.active_centres()
+            inside = (cu >= S.u0) & (cu <= S.u1) & (cv >= S.v0) & (cv <= S.v1)
+            u, v = np.concatenate([u[keep], cu[inside]]), np.concatenate([v[keep], cv[inside]])
+        out.append((i, u, v, hu, hv))
+    return out, capped
+
+
+def _measure(src, dst, i, u, v, cfg):
+    """src 第 i 张曲面上的点 (u, v) 到 dst 的各种距离。"""
+    S = src.S[i]
+    P, Su, Sv = S.derivs(u, v)
+    d, j, pu, pv, conv = dst.project(P, cfg.dist_tol)
+    vis = d.copy()
+    out = dst.state(j, pu, pv) < 0
+    if out.any():
+        vis[out] = np.maximum(d[out], dst.dist_to_visible(P[out]))
+    ang = np.zeros(d.size)
+    flip = np.zeros(d.size, dtype=bool)
+    near = d < cfg.dist_tol
+    if near.any():
+        na = np.cross(Su[near], Sv[near])
+        nb = np.zeros_like(na)
+        jn, un, vn = j[near], pu[near], pv[near]
+        for k in np.unique(jn):
+            s = jn == k
+            nb[s] = dst.S[k].normal(un[s], vn[s])
+        la = np.linalg.norm(na, axis=1)
+        okn = (la > 1e-300) & (np.linalg.norm(nb, axis=1) > 0.5)
+        c = np.zeros(na.shape[0])
+        c[okn] = np.einsum("mk,mk->m", na[okn], nb[okn]) / la[okn]
+        s_ = np.zeros(na.shape[0])
+        s_[okn] = np.linalg.norm(np.cross(na[okn], nb[okn]), axis=1) / la[okn]
+        a = np.degrees(np.arctan2(s_, np.abs(c)))            # min(θ, 180°−θ)
+        a[~okn] = 0.0
+        ang[near] = a
+        flip[near] = okn & (c < 0)
+    return P, d, vis, ang, flip, near, conv
+
+
+def _one_way(src, dst, cfg):
+    groups, capped = _samples(src, cfg)
+    D, V, A, n_near, n_flip, n_bad = [], [], [0.0], 0, 0, 0
+    worst, worst_p, refine = -1.0, None, []
+    for (i, u, v, hu, hv) in groups:
+        if u.size == 0:
+            continue
+        P, d, vis, ang, flip, near, conv = _measure(src, dst, i, u, v, cfg)
+        D.append(d); V.append(vis); A.append(float(ang.max()))
+        n_near += int(near.sum()); n_flip += int(flip.sum()); n_bad += int((~conv).sum())
+        k = int(np.argmax(d))
+        if d[k] > worst:
+            worst, worst_p = float(d[k]), tuple(float(x) for x in P[k])
+        top = np.argsort(vis)[-8:]
+        refine.append((i, u[top], v[top], hu, hv))
+    if not D:
+        return None
+    return dict(d=np.concatenate(D), vis=np.concatenate(V), ang=max(A), near=n_near, flip=n_flip, bad=n_bad,
+                worst=worst, worst_p=worst_p, refine=refine, capped=capped)
+
+
+def _refine(src, dst, r, cfg):
+    """在偏差最大的几个点附近加密重算，返回 (base_max, visible_max, 最大法线夹角, 未收敛数)。"""
+    b = v_ = a = 0.0
+    bad = 0
+    n = 2 * int(cfg.refine_factor) + 1
+    for (i, u, v, hu, hv) in r["refine"]:
+        uu, vv = sampling.local_grid(src.S[i], u, v, hu, hv, n)
+        mk = src.masks[i]
+        if mk is not None:
+            keep = mk.active(uu, vv)
+            uu, vv = uu[keep], vv[keep]
+        if uu.size == 0:
+            continue
+        _, d, vis, ang, _, _, conv = _measure(src, dst, i, uu, vv, cfg)
+        b, v_, a, bad = max(b, float(d.max())), max(v_, float(vis.max())), max(a, float(ang.max())), bad + int((~conv).sum())
+    return b, v_, a, bad
+
+
+def _seg_dist(P, A, B):
+    ab = B - A
+    L2 = np.einsum("mk,mk->m", ab, ab)
+    t = np.clip(np.divide(np.einsum("mk,mk->m", P - A, ab), L2, out=np.zeros(P.shape[0]), where=L2 > 0), 0.0, 1.0)
+    return np.linalg.norm(P - (A + t[:, None] * ab), axis=1)
+
+
+def _hausdorff_one(P, Q, tree):
+    """P 中每个点到 Q 这组边界点连成的折线的近似距离，取最大。"""
+    if Q.shape[0] == 1:
+        return float(np.linalg.norm(P - Q[0], axis=1).max())
+    d, idx = tree.query(P, k=2)
+    return float(np.minimum(d[:, 0], _seg_dist(P, Q[idx[:, 0]], Q[idx[:, 1]])).max())
+
+
+def _spacing(pts, tree):
+    if pts.shape[0] < 2:
+        return 0.0
+    return float(np.median(tree.query(pts, k=2)[0][:, 1]))
+
+
+def _circle_dist(P, A, B, C):
+    """P 到“经过 A、B、C 三点的圆”的距离；三点几乎共线时返回无穷大（由线段距离兜底）。"""
+    ab, ac = B - A, C - A
+    n = np.cross(ab, ac)
+    n2 = np.einsum("mk,mk->m", n, n)
+    ok = n2 > 1e-12 * np.einsum("mk,mk->m", ab, ab) * np.einsum("mk,mk->m", ac, ac)
+    n2s = np.where(ok, n2, 1.0)
+    centre = A + (np.einsum("mk,mk->m", ab, ab)[:, None] * np.cross(ac, n)
+                  + np.einsum("mk,mk->m", ac, ac)[:, None] * np.cross(n, ab)) / (2.0 * n2s[:, None])
+    R = np.linalg.norm(A - centre, axis=1)
+    nh = n / np.sqrt(n2s)[:, None]
+    w = P - centre
+    h = np.einsum("mk,mk->m", w, nh)
+    radial = np.linalg.norm(w - h[:, None] * nh, axis=1)
+    return np.where(ok, np.sqrt((radial - R) ** 2 + h * h), INF)
+
+
+def _near_curve(P, Q, pts, tree):
+    """P 的每个点到“经过对应点 Q 的那一小段边界”的距离。边界只知道一串点，所以用 Q 和它最近的两个邻居
+    定一个圆弧来代表这一小段（三点共线时退化成线段）。P 离 Q 很近（边界只挪了一点）时，这比直接量
+    |P−Q| 更接近真实的垂直距离；结果不会超过 |P−Q|。"""
+    d = np.linalg.norm(P - Q, axis=1)
+    if pts.shape[0] < 3:
+        return d
+    _, idx = tree.query(Q, k=3)
+    n1, n2 = pts[idx[:, 1]], pts[idx[:, 2]]
+    arc = _circle_dist(P, Q, n1, n2)
+    seg = np.minimum(_seg_dist(P, Q, n1), _seg_dist(P, Q, n2))
+    return np.minimum(d, np.where(np.isfinite(arc), arc, seg))
+
+
+def _boundary(a, b, m, cfg):
+    """比较两边的裁剪边界点，把结果写进 m。"""
+    na, nb = a.bpts.shape[0], b.bpts.shape[0]
+    if na == 0 and nb == 0:
+        return
+    if na == 0 or nb == 0:
+        m.boundary_approx = True
+        m.notes.append("只有一边有裁剪边界")
+        return
+    exact = (len(a.data) == 1 and len(b.data) == 1 and a.masks[0] is not None and b.masks[0] is not None
+             and a.masks[0].G == b.masks[0].G and bound.same_structure_surface(a.data[0], b.data[0]))
+    if exact:
+        # 结构相同不等于参数对得上（例如曲面被反向）：在边界点的参数处各算一次，两张曲面给出的位置要基本一致
+        slide = 0.0
+        for mk in (a.masks[0], b.masks[0]):
+            slide = max(slide, float(np.linalg.norm(a.S[0].point(mk.buv[:, 0], mk.buv[:, 1])
+                                                    - b.S[0].point(mk.buv[:, 0], mk.buv[:, 1]), axis=1).max()))
+        exact = slide <= max(4.0 * m.base_max, cfg.dist_tol)
+    worst = upper = 0.0
+    if exact:
+        la, lb = a.masks[0].lines(), b.masks[0].lines()
+        loose_a, loose_b = [], []
+        for key in set(la) | set(lb):
+            ia, ib = la.get(key, []), lb.get(key, [])
+            if len(ia) == len(ib):
+                pa, pb = a.bpts[ia], b.bpts[ib]
+                upper = max(upper, float(np.linalg.norm(pa - pb, axis=1).max()))
+                worst = max(worst, float(_near_curve(pa, pb, b.bpts, b.btree).max()),
+                            float(_near_curve(pb, pa, a.bpts, a.btree).max()))
+            else:
+                loose_a.extend(ia); loose_b.extend(ib)
+        if loose_a or loose_b:                     # 这些网格线上的边界点个数变了：边界形状变了
+            m.boundary_approx = True
+            if loose_a:
+                worst = max(worst, float(b.btree.query(a.bpts[loose_a])[0].max()))
+            if loose_b:
+                worst = max(worst, float(a.btree.query(b.bpts[loose_b])[0].max()))
+            upper = max(upper, worst)
+    else:
+        m.boundary_approx = True
+        worst = upper = max(_hausdorff_one(a.bpts, b.bpts, b.btree), _hausdorff_one(b.bpts, a.bpts, a.btree))
+    if m.boundary_approx:
+        m.boundary_resolution = max(_spacing(a.bpts, a.btree), _spacing(b.bpts, b.btree))
+    m.boundary_max, m.boundary_upper = worst, upper
+
+
+def _area_check(a, b, m, cfg):
+    """可见区域图和边界点都一致、基础面也没动，但 Alias 网格化出来的面积不一样：说明有比格子还小的孔或缺口。"""
+    for sa, sb, ma, mb in zip(a.data, b.data, a.masks, b.masks):
+        if ma is None or mb is None or ma.mesh_area is None or mb.mesh_area is None:
+            continue
+        if not bound.same_trims_surface(sa, sb):
+            continue
+        G = ma.G
+        cell = (np.sqrt(max(ma.mesh_area, 0.0) / max(1, int(ma.m.sum())))) if ma.m.any() else 0.0
+        length = ma.bn.shape[0] * cell * 0.785                    # 边界长度的粗略估计
+        limit = max(1e-6 * max(ma.mesh_area, mb.mesh_area), cfg.boundary_tol * length)
+        if abs(ma.mesh_area - mb.mesh_area) > limit:
+            m.area_suspect = True
+
+
+def deviation_surfaces(surfs_a, matrix_a, surfs_b, matrix_b, cfg=None):
+    """两组曲面（各自带全局矩阵）之间的偏差，返回 Metrics。"""
+    cfg = cfg or DevConfig()
+    m = Metrics()
+    a, b = _Side(surfs_a, matrix_a), _Side(surfs_b, matrix_b)
+    if a.no_trim_data or b.no_trim_data:
+        m.notes.append("没有裁剪数据")
+    r1, r2 = _one_way(a, b, cfg), _one_way(b, a, cfg)
+    runs = [(a, b, r1), (b, a, r2)]
+    if r1 is None or r2 is None:
+        m.notes.append("可见区域过小，没有采样点")
+    live = [r for _, _, r in runs if r is not None]
+    if live:
+        d = np.concatenate([r["d"] for r in live])
+        m.samples = int(d.size)
+        m.base_max = float(d.max())
+        m.base_rms = float(np.sqrt(np.mean(d * d)))
+        m.base_p95 = float(np.percentile(d, 95))
+        m.visible_max = max(float(r["vis"].max()) for r in live)
+        m.normal_max = max(r["ang"] for r in live)
+        m.unconverged = sum(r["bad"] for r in live)
+        m.capped = any(r["capped"] for r in live)
+        near, flip = sum(r["near"] for r in live), sum(r["flip"] for r in live)
+        m.normal_flipped = near > 0 and flip * 2 > near
+        m.worst_point = max(live, key=lambda r: r["worst"])["worst_p"]
+        lo, hi = cfg.refine_band
+        if lo * cfg.dist_tol <= max(m.base_max, m.visible_max) <= hi * cfg.dist_tol:
+            m.refined = True
+            for src, dst, r in runs:
+                if r is not None:
+                    bm, vm, am, bad = _refine(src, dst, r, cfg)
+                    m.base_max, m.visible_max = max(m.base_max, bm), max(m.visible_max, vm)
+                    m.normal_max, m.unconverged = max(m.normal_max, am), m.unconverged + bad
+    _boundary(a, b, m, cfg)
+    if m.boundary_max is not None:
+        m.visible_max = max(m.visible_max, m.boundary_max)
+    if len(a.data) == len(b.data) and bound.max_cv_displacement_world_surfaces(a.data, matrix_a, b.data, matrix_b) == 0.0:
+        _area_check(a, b, m, cfg)
+    if m.visible_max == INF:
+        m.notes.append("一边完全没有可见区域")
+    return m
+
+
+def deviation(old, new, cfg=None):
+    """两个节点（曲面或平面）之间的偏差。"""
+    return deviation_surfaces(old.surfaces, old.global_matrix, new.surfaces, new.global_matrix, cfg)
