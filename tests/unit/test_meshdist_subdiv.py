@@ -138,3 +138,19 @@ def test_shell_mesh_nodes_compare_in_world_coordinates():
     a.validate(); b.validate()
     r = shell.compare_mesh_nodes(a, b)
     assert abs(r.max_dev - 0.4) < 1e-12 and r.approx and abs(r.area_old - r.area_new) < 1e-6
+
+
+def test_mesh_self_distance_is_zero_even_with_sliver_triangles():
+    # 细长三角形：重心离自己的三个顶点都很远，早先“找最近几个顶点所连的三角形”的办法会漏掉它
+    rng = np.random.default_rng(3)
+    V = [(0.0, 0.0, 0.0), (500.0, 0.0, 0.0), (500.0, 0.3, 0.0), (0.0, 0.3, 0.0)]
+    T = [(0, 1, 2), (0, 2, 3)]
+    for i in range(400):                               # 旁边再放一片很密的小三角形
+        x, y = rng.uniform(200, 300), rng.uniform(1.0, 3.0)
+        n = len(V)
+        V += [(x, y, 0.5), (x + 0.2, y, 0.5), (x, y + 0.2, 0.5)]
+        T.append((n, n + 1, n + 2))
+    V, T = np.array(V), np.array(T)
+    assert meshdist.mesh_distance(V, T, V, T)[0] < 1e-9
+    m = meshdist.Mesh(V, T)
+    assert abs(m.distance(np.array([[250.0, 0.15, 0.7]]))[0] - 0.7) < 1e-9        # 最近的是细长三角形的中段，离它的顶点很远

@@ -172,3 +172,4 @@ jobs:
           path: stage
           if-no-files-found: error
           retention-days: 30
+# 2026-12-03：投影算法修正后重新打包

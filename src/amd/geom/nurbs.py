@@ -107,6 +107,12 @@ class Surface(object):
         L = np.linalg.norm(n, axis=1, keepdims=True)
         return np.divide(n, L, out=np.zeros_like(n), where=L > 1e-300)
 
+    def regular(self, u, v, eps=1e-6):
+        """这些位置的法线是否有定义：两个偏导的叉积相对于它们的长度不能太小（尖点、收成一点的边不算）。"""
+        _, Su, Sv = self.derivs(u, v)
+        n = np.linalg.norm(np.cross(Su, Sv), axis=1)
+        return n > eps * np.maximum(np.linalg.norm(Su, axis=1) * np.linalg.norm(Sv, axis=1), 1e-300)
+
     def span_grid(self, per_span=4):
         """每个节点区间放 per_span×per_span 个点（区间内部均匀分布，不取到区间端点）。返回 (u, v) 两个一维数组。"""
         def axis(U, p, n):
@@ -142,6 +148,16 @@ class Surface(object):
             good = det > 1e-30 * np.maximum(a * c, 1e-300)
             du = np.where(good, (c * e - b * f) / np.where(good, det, 1.0), np.divide(e, a, out=np.zeros_like(e), where=a > 0))
             dv = np.where(good, (a * f - b * e) / np.where(good, det, 1.0), np.divide(f, c, out=np.zeros_like(f), where=c > 0))
+            # 已经贴在定义域的边上、而且这一步还想往外走：这个方向不动，只沿着边走（解一维问题）。
+            # 不这样处理的话，另一个方向的步长是按“两个方向一起走”算的，往往不再让距离变小，迭代会卡在边上。
+            ua, va = u[act], v[act]
+            fu = ((ua <= self.u0) & (du < 0)) | ((ua >= self.u1) & (du > 0))
+            fv = ((va <= self.v0) & (dv < 0)) | ((va >= self.v1) & (dv > 0))
+            dv = np.where(fu, np.divide(f, c, out=np.zeros_like(f), where=c > 0), dv)
+            du = np.where(fv, np.divide(e, a, out=np.zeros_like(e), where=a > 0), du)
+            fu2 = fu | (((ua <= self.u0) & (du < 0)) | ((ua >= self.u1) & (du > 0)))
+            fv2 = fv | (((va <= self.v0) & (dv < 0)) | ((va >= self.v1) & (dv > 0)))
+            du, dv = np.where(fu2, 0.0, du), np.where(fv2, 0.0, dv)
             step = np.ones(act.size)
             nu_, nv_ = u[act].copy(), v[act].copy()
             improved = np.zeros(act.size, dtype=bool)

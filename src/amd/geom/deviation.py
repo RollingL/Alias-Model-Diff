@@ -32,6 +32,7 @@ class DevConfig:
     refine_band: tuple = (0.5, 1.0)
     refine_factor: int = 4
     max_points: int = 200000
+    hard_mode: bool = False                 # 只给自检用：种子点换一套网格、不用同参数起点，模拟“参数化不同”的最难情况
 
     @classmethod
     def from_config(cls, cfg):
@@ -68,14 +69,20 @@ class Metrics:
 class _Side(object):
     """一边的全部曲面，以及投影、边界查询用的索引。"""
 
-    def __init__(self, surfaces, matrix):
+    def __init__(self, surfaces, matrix, cfg=None):
+        cfg = cfg or DevConfig()
         self.data = list(surfaces)
         self.S = [Surface(sd, matrix) for sd in self.data]
         self.masks = [MaskView(sd) if sd.trim_mask is not None else None for sd in self.data]
         self.no_trim_data = any(sd.trimmed and sd.trim_mask is None for sd in self.data)
-        ids, us, vs, pts = [], [], [], []
+        # 采样网格同时用作对方投影时的“种子点”：种子越密，牛顿迭代越不容易停在错误的局部最近点上
+        ids, us, vs, pts, self.grids, self.capped = [], [], [], [], [], False
         for i, S in enumerate(self.S):
-            u, v = S.span_grid(3)
+            u, v, c = sampling.sample_surface(S, cfg.per_span, cfg.max_spacing, cfg.max_points)
+            self.capped = self.capped or c
+            self.grids.append((u, v, (S.u1 - S.u0) / max(1, np.unique(u).size), (S.v1 - S.v0) / max(1, np.unique(v).size)))
+            if cfg.hard_mode:
+                u, v, _ = sampling.sample_surface(S, cfg.per_span + 1, cfg.max_spacing * 1.37, cfg.max_points)
             ids.append(np.full(u.size, i)); us.append(u); vs.append(v); pts.append(S.point(u, v))
         self.seed_id, self.seed_u, self.seed_v = np.concatenate(ids), np.concatenate(us), np.concatenate(vs)
         self.seed_tree = cKDTree(np.concatenate(pts))
@@ -84,10 +91,11 @@ class _Side(object):
         self.btree = cKDTree(self.bpts) if self.bpts.shape[0] else None
         self._vis_tree = None
 
-    def project(self, P, dist_tol):
+    def project(self, P, dist_tol, hint=None):
         """返回 (距离, 曲面序号, u, v, 收敛标记)。先从最近的种子点出发。牛顿迭代可能停在“局部最近点”上，
         所以对可疑的点（没收敛的、距离明显比大多数点大的、以及距离最大的一批）再从另外几个种子点出发
-        各试一次，取最小的。"""
+        各试一次，取最小的。hint=(曲面序号, u, v) 是“对方同一参数位置”：两张曲面参数化相同时（最常见的
+        情况：只改了控制点），从这里出发几乎总是最好的起点，所以只要它比当前结果近就再算一次。"""
         m = P.shape[0]
         k = min(4, self.seed_id.size)
         _, nn = self.seed_tree.query(P, k=k)
@@ -115,6 +123,16 @@ class _Side(object):
                 todo = np.nonzero(sus)[0]
             else:
                 todo = todo[(~conv[todo]) | (best[todo] > 0.5 * dist_tol)]
+        if hint is not None:
+            i, hu, hv = hint
+            S = self.S[i]
+            hu, hv = np.clip(hu, S.u0, S.u1), np.clip(hv, S.v0, S.v1)
+            sel = np.nonzero(np.linalg.norm(S.point(hu, hv) - P, axis=1) <= best + 1e-12)[0]
+            if sel.size:
+                u, v, d, ok = S.project(P[sel], hu[sel], hv[sel])
+                better = d <= best[sel] + 1e-12             # 一样近时取同参数位置的那个（尖点处最近点不唯一）
+                w = sel[better]
+                best[w], bi[w], bu[w], bv[w], conv[w] = np.minimum(d[better], best[w]), i, u[better], v[better], ok[better]
         return best, bi, bu, bv, conv
 
     def state(self, i, u, v):
@@ -139,13 +157,9 @@ class _Side(object):
 def _samples(side, cfg):
     """一边的全部采样点：(曲面序号, u, v, 步长 hu, 步长 hv, capped)。裁剪曲面只留可见格子里的点，
     再补上所有可见格子的中心（防止可见区域比采样间距还小）和全部边界点。"""
-    out, capped = [], False
+    out, capped = [], side.capped
     for i, (S, mk) in enumerate(zip(side.S, side.masks)):
-        u, v, c = sampling.sample_surface(S, cfg.per_span, cfg.max_spacing, cfg.max_points)
-        capped = capped or c
-        n_u = max(1, np.unique(u).size)
-        n_v = max(1, np.unique(v).size)
-        hu, hv = (S.u1 - S.u0) / n_u, (S.v1 - S.v0) / n_v
+        u, v, hu, hv = side.grids[i]
         if mk is not None:
             keep = mk.active(u, v)
             cu, cv = mk.active_centres()
@@ -160,7 +174,11 @@ def _measure(src, dst, i, u, v, cfg):
     """src 第 i 张曲面上的点 (u, v) 到 dst 的各种距离。"""
     S = src.S[i]
     P, Su, Sv = S.derivs(u, v)
-    d, j, pu, pv, conv = dst.project(P, cfg.dist_tol)
+    hint = None
+    if len(src.S) == len(dst.S) and not cfg.hard_mode:
+        T = dst.S[i]
+        hint = (i, T.u0 + (u - S.u0) / (S.u1 - S.u0) * (T.u1 - T.u0), T.v0 + (v - S.v0) / (S.v1 - S.v0) * (T.v1 - T.v0))
+    d, j, pu, pv, conv = dst.project(P, cfg.dist_tol, hint)
     vis = d.copy()
     out = dst.state(j, pu, pv) < 0
     if out.any():
@@ -172,19 +190,70 @@ def _measure(src, dst, i, u, v, cfg):
         na = np.cross(Su[near], Sv[near])
         nb = np.zeros_like(na)
         jn, un, vn = j[near], pu[near], pv[near]
+        dst_ok = np.ones(na.shape[0], dtype=bool)
         for k in np.unique(jn):
             s = jn == k
             nb[s] = dst.S[k].normal(un[s], vn[s])
+            dst_ok[s] = dst.S[k].regular(un[s], vn[s])
         la = np.linalg.norm(na, axis=1)
-        okn = (la > 1e-300) & (np.linalg.norm(nb, axis=1) > 0.5)
-        c = np.zeros(na.shape[0])
-        c[okn] = np.einsum("mk,mk->m", na[okn], nb[okn]) / la[okn]
-        s_ = np.zeros(na.shape[0])
-        s_[okn] = np.linalg.norm(np.cross(na[okn], nb[okn]), axis=1) / la[okn]
-        a = np.degrees(np.arctan2(s_, np.abs(c)))            # min(θ, 180°−θ)
-        a[~okn] = 0.0
+        scale = np.linalg.norm(Su[near], axis=1) * np.linalg.norm(Sv[near], axis=1)
+        src_ok = (la > 1e-6 * np.maximum(scale, 1e-300)) & dst_ok      # 退化点（例如收成一个尖的地方）没有法线，不比
+
+        def angle(nb):
+            okn = src_ok & (np.linalg.norm(nb, axis=1) > 0.5)
+            c = np.zeros(na.shape[0])
+            c[okn] = np.einsum("mk,mk->m", na[okn], nb[okn]) / la[okn]
+            s_ = np.zeros(na.shape[0])
+            s_[okn] = np.linalg.norm(np.cross(na[okn], nb[okn]), axis=1) / la[okn]
+            a = np.degrees(np.arctan2(s_, np.abs(c)))        # min(θ, 180°−θ)
+            a[~okn] = 0.0
+            return a, okn & (c < 0)
+        a, fl = angle(nb)
+        bad = np.nonzero(a > cfg.angle_tol)[0]
+        if bad.size:
+            # 曲面上有折线（节点重数等于阶数）、尖点或接缝时，同一个位置两侧的法线不同，不能把“落在哪一侧”当成
+            # 法线变化。做法：(1) 采样点自己四周的法线如果就不一致，这个点不比；(2) 投影点往四个方向各挪一点点
+            # （闭合曲面再加上接缝另一头）取法线，取夹角最小的。
+            un_s, vn_s = u[near][bad], v[near][bad]
+            eu, ev = 1e-6 * (S.u1 - S.u0), 1e-6 * (S.v1 - S.v0)
+            quad = [S.normal(np.clip(un_s + x * eu, S.u0, S.u1), np.clip(vn_s + y * ev, S.v0, S.v1))
+                    for x, y in ((1, 1), (1, -1), (-1, 1), (-1, -1))]
+            spread = np.zeros(bad.size)
+            for q in quad[1:]:
+                cs = np.clip(np.einsum("mk,mk->m", quad[0], q), -1.0, 1.0)
+                spread = np.maximum(spread, np.where((np.linalg.norm(q, axis=1) > 0.5) & (np.linalg.norm(quad[0], axis=1) > 0.5),
+                                                     np.degrees(np.arccos(cs)), 180.0))
+            unstable = spread > 0.5 * cfg.angle_tol
+            a[bad[unstable]], fl[bad[unstable]] = 0.0, False
+            bad = bad[~unstable]
+        if bad.size:
+            jb, ub, vb = jn[bad], un[bad], vn[bad]
+            cands = [(x, y, False, False) for x, y in ((1, 1), (1, -1), (-1, 1), (-1, -1))] + [(1, 1, True, False), (1, 1, False, True)]
+            na_b, la_b = na[bad], la[bad]
+            for x, y, wrap_u, wrap_v in cands:
+                nb2 = np.zeros((bad.size, 3))
+                for k in np.unique(jb):
+                    sel = jb == k
+                    T, form = dst.S[k], dst.data[k]
+                    uu, vv = ub[sel].copy(), vb[sel].copy()
+                    if wrap_u and form.u_form != "open":
+                        mid = 0.5 * (T.u0 + T.u1)
+                        uu = np.where(uu < mid, T.u1, T.u0)
+                    if wrap_v and form.v_form != "open":
+                        mid = 0.5 * (T.v0 + T.v1)
+                        vv = np.where(vv < mid, T.v1, T.v0)
+                    for xx, yy in (((x, y),) if not (wrap_u or wrap_v) else ((1, 1), (1, -1), (-1, 1), (-1, -1))):
+                        cand = T.normal(np.clip(uu + xx * 1e-6 * (T.u1 - T.u0), T.u0, T.u1),
+                                        np.clip(vv + yy * 1e-6 * (T.v1 - T.v0), T.v0, T.v1))
+                        okc = np.linalg.norm(cand, axis=1) > 0.5
+                        cc = np.einsum("mk,mk->m", na_b[sel], cand) / la_b[sel]
+                        ss = np.linalg.norm(np.cross(na_b[sel], cand), axis=1) / la_b[sel]
+                        a2 = np.where(okc, np.degrees(np.arctan2(ss, np.abs(cc))), 180.0)
+                        idx = bad[sel]
+                        better = a2 < a[idx]
+                        a[idx[better]], fl[idx[better]] = a2[better], (cc < 0)[better]
         ang[near] = a
-        flip[near] = okn & (c < 0)
+        flip[near] = fl
     return P, d, vis, ang, flip, near, conv
 
 
@@ -343,7 +412,7 @@ def deviation_surfaces(surfs_a, matrix_a, surfs_b, matrix_b, cfg=None):
     """两组曲面（各自带全局矩阵）之间的偏差，返回 Metrics。"""
     cfg = cfg or DevConfig()
     m = Metrics()
-    a, b = _Side(surfs_a, matrix_a), _Side(surfs_b, matrix_b)
+    a, b = _Side(surfs_a, matrix_a, cfg), _Side(surfs_b, matrix_b, cfg)
     if a.no_trim_data or b.no_trim_data:
         m.notes.append("没有裁剪数据")
     r1, r2 = _one_way(a, b, cfg), _one_way(b, a, cfg)

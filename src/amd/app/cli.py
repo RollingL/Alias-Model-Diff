@@ -3,7 +3,7 @@
 
   amd worker extract ...        提取工作进程（内部使用，见 amd/alias_io/worker.py）
   amd diff --old 旧.wire --new 新.wire --out 目录 [--no-export]
-                                比较两个版本：两个文件各提取一遍（同时进行），配对、判定，写出 diff_result.json
+                                比较两个版本：两个文件各提取一遍（一个接一个），配对、判定，写出 diff_result.json
                                 和一份文本报告 diff_report_part*.txt（含偏差最大的对象名称）。导出还没有实现。
   amd extract-check --wire 文件.wire --out 目录
                                 里程碑 M1 的部署机验收：把同一个文件提取两遍，核对两份快照完全相同，
@@ -164,7 +164,7 @@ def _kernel_check(c, snap):
         return
     f = textreport.fmt
     ok = (k["errors"] == 0 and k["self_max"] < 1e-6 and k["self_boundary_max"] < 1e-6 and k["shift_over"] == 0
-          and k["mesh_self_max"] < 1e-6)
+          and k["mesh_self_max"] < 1e-6 and k["hard_over"] == 0 and k["self_normal_max"] < 1e-3)
     c.set("PASS" if ok and k["unconverged"] == 0 else ("WARN" if ok else "FAIL"),
           "抽检 %d / %d 张曲面（其中裁剪 %d）；自比最大偏差 %s mm；平移 0.05 后超界 %d 张" % (
               k["tested"], k["surfaces"], k["trimmed_tested"], f(k["self_max"], 3), k["shift_over"]))
@@ -172,7 +172,14 @@ def _kernel_check(c, snap):
         f(k["shift_min"] or 0.0, 6), f(k["shift_max"], 6), f(k["self_boundary_max"], 3)))
     c.fact("采样点 %d 个；未收敛 %d 个；点数封顶 %d 张；需复核 %d 张；出错 %d 张 %s" % (
         k["samples"], k["unconverged"], k["capped"], k["review"], k["errors"], json.dumps(k["error_kinds"], sort_keys=True)))
-    c.fact("用时 %s 秒（每张比两次）；最慢一张 %s 秒" % (f(k["seconds"], 4), f(k["slowest"], 4)))
+    c.fact("用时 %s 秒（每张比三次）；最慢一张 %s 秒" % (f(k["seconds"], 4), f(k["slowest"], 4)))
+    c.fact("自比法线最大夹角 %s 度；“难”模式（换一套起点）平移后超界 %d 张，最大 %s mm，未收敛 %d 个" % (
+        f(k["self_normal_max"], 3), k["hard_over"], f(k["hard_max"], 6), k["hard_unconverged"]))
+    for cls, cnt in sorted(k["fail_classes"].items(), key=lambda kv: -kv[1])[:20]:
+        c.fact("有问题的曲面 %d 张: %s" % (cnt, cls))
+    c.fact("Alias 网格面积 / 自算面积（整张可见的裁剪曲面 %d 张）: %s ~ %s" % (
+        k["area_ratio_n"], f(k["area_ratio_min"] or 0.0, 5), f(k["area_ratio_max"] or 0.0, 5)))
+    c.fact("各个壳网格的包围盒对角线（mm）: %s" % json.dumps(k["mesh_diags"][:20]))
     c.fact("细分曲面 %d 个：极限曲面在局部坐标 %d、世界坐标 %d、节点没有变换 %d、没有极限曲面 %d" % (
         k["subdivs"], k["limit_local"], k["limit_world"], k["limit_identity"], k["limit_none"]))
     c.fact("壳和平面网格 %d 个：三角形 %d 个，总面积 %s mm2，自比最大偏差 %s mm" % (
@@ -262,7 +269,7 @@ def cmd_extract_check(args):
 
 
 def _extract_pair(args, out, check):
-    """同时提取旧、新两个文件。返回 (快照路径列表, 统计列表)；失败时返回 (None, None) 并把原因写进 check。"""
+    """依次提取旧、新两个文件。返回 (快照路径列表, 统计列表)；失败时返回 (None, None) 并把原因写进 check。"""
     base = ["extract", "--alias-dir", args.alias_dir, "--product-key", args.product_key,
             "--product-version", args.product_version]
     if args.fake_module:
@@ -283,13 +290,15 @@ def _extract_pair(args, out, check):
             os.rmdir(tmp)
         except OSError:
             pass
-    threads = [threading.Thread(target=work, args=j) for j in jobs]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
+    for j in jobs:          # 一个一个来：部署机实测，Alias 不允许两个进程同时初始化（第二个报错 31）
+        work(*j)
+        rc, last, _ = results[j[0]]
+        if rc != 0 or not last or last.get("event") != "done":
+            break
     stats = []
     for tag, wire, snap in jobs:
+        if tag not in results:
+            break
         rc, last, tail = results[tag]
         if rc != 0 or not last or last.get("event") != "done":
             check.set("FAIL", "%s文件提取失败（退出码 %s）" % (tag, rc))
@@ -334,7 +343,7 @@ def cmd_diff(args):
          f(cfg["tolerance"]["dist_mm"], 4)) + sys.version_info[:3]))
     c1, c2, c3 = rep.check("D01", "提取"), rep.check("D02", "配对"), rep.check("D03", "比较结论")
     t0 = time.time()
-    say("[1/3] 同时提取两个文件 ...")
+    say("[1/3] 依次提取两个文件 ...")
     snaps, stats = _extract_pair(args, out, c1)
     if snaps:
         t_extract = time.time() - t0
