@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""采样（开发方案第 6.4 节第 1 条）：每个节点区间放 k×k 个点，并保证三维间距不超过 max_spacing。"""
+"""采样（开发方案第 6.4 节第 1 条）：每个节点区间放 k×k 个点（含区间两端），并保证三维间距不超过 max_spacing。"""
 from __future__ import annotations
 
 import math
@@ -8,9 +8,10 @@ import numpy as np
 
 
 def _axis(U, p, n, k):
+    # 每个节点区间 k 等分，区间两端都取到：偏差最大的地方常常就在曲面的边上或角上（例如只动了角点）
     ks = np.unique(U[p:n + 1])
-    t = (np.arange(k) + 0.5) / k
-    return (ks[:-1, None] + (ks[1:] - ks[:-1])[:, None] * t[None, :]).ravel()
+    t = np.arange(k) / float(k)
+    return np.append((ks[:-1, None] + (ks[1:] - ks[:-1])[:, None] * t[None, :]).ravel(), ks[-1])
 
 
 def sample_surface(S, per_span=4, max_spacing=2.0, max_points=200000):

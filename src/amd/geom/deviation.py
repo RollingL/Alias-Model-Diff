@@ -138,7 +138,7 @@ class _Side(object):
 
 def _samples(side, cfg):
     """一边的全部采样点：(曲面序号, u, v, 步长 hu, 步长 hv, capped)。裁剪曲面只留可见格子里的点，
-    再补上所有可见格子的中心（防止可见区域比采样间距还小）。"""
+    再补上所有可见格子的中心（防止可见区域比采样间距还小）和全部边界点。"""
     out, capped = [], False
     for i, (S, mk) in enumerate(zip(side.S, side.masks)):
         u, v, c = sampling.sample_surface(S, cfg.per_span, cfg.max_spacing, cfg.max_points)
@@ -150,7 +150,8 @@ def _samples(side, cfg):
             keep = mk.active(u, v)
             cu, cv = mk.active_centres()
             inside = (cu >= S.u0) & (cu <= S.u1) & (cv >= S.v0) & (cv <= S.v1)
-            u, v = np.concatenate([u[keep], cu[inside]]), np.concatenate([v[keep], cv[inside]])
+            bu, bv = np.clip(mk.buv[:, 0], S.u0, S.u1), np.clip(mk.buv[:, 1], S.v0, S.v1)      # 边界点本身也是可见区域的边
+            u, v = np.concatenate([u[keep], cu[inside], bu]), np.concatenate([v[keep], cv[inside], bv])
         out.append((i, u, v, hu, hv))
     return out, capped
 
@@ -284,8 +285,7 @@ def _boundary(a, b, m, cfg):
     if na == 0 and nb == 0:
         return
     if na == 0 or nb == 0:
-        m.boundary_approx = True
-        m.notes.append("只有一边有裁剪边界")
+        m.boundary_approx = True          # 只有一边有裁剪边界：可见区域的差别由采样点发现
         return
     exact = (len(a.data) == 1 and len(b.data) == 1 and a.masks[0] is not None and b.masks[0] is not None
              and a.masks[0].G == b.masks[0].G and bound.same_structure_surface(a.data[0], b.data[0]))

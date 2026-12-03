@@ -192,3 +192,23 @@ def test_extract_check_command(tmp_path):
     assert "不同 0 个" in rep and "曲面 25 张" in rep
     assert "srf_" not in rep and "部件" not in rep              # 报告里不能有节点名称
     assert not [f for f in os.listdir(out) if f.endswith((".amdsnap", ".wire", ".part"))]
+
+
+def test_diff_command(tmp_path):
+    old, new = str(tmp_path / "old.wire"), str(tmp_path / "new.wire")
+    assert subprocess.call([sys.executable, FAKE, old, "20"]) == 0
+    assert subprocess.call([sys.executable, FAKE, new, "23"]) == 0
+    out = str(tmp_path / "out")
+    if bootstrap.needs_ascii_copy(out):
+        pytest.skip("测试临时目录本身不是纯英文路径")
+    env = dict(os.environ, PYTHONPATH=os.path.join(os.path.dirname(os.path.dirname(HERE)), "src"), PYTHONUTF8="1")
+    r = subprocess.run([sys.executable, "-m", "amd.app.cli", "diff", "--old", old, "--new", new, "--out", out, "--no-export",
+                        "--fake-module", FAKE, "--product-version", FAKE_VERSION],
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, timeout=300)
+    assert r.returncode == 0, r.stdout.decode("utf-8", "replace")
+    with open(os.path.join(out, "diff_report_part1.txt"), "rb") as f:
+        rep = f.read().decode("utf-8")
+    assert "D01 PASS" in rep and "D02 PASS" in rep and "D03 PASS" in rep, rep
+    assert "新增 3" in rep and "删除 0" in rep and "不比较几何" not in rep
+    assert os.path.isfile(os.path.join(out, "diff_result.json"))
+    assert not [f for f in os.listdir(out) if f.endswith((".amdsnap", ".wire", ".part", ".tmp"))]

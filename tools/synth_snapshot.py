@@ -28,6 +28,7 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
+from amd.alias_io import extract                                    # noqa: E402
 from amd.geom.fingerprint import compute_derived                     # noqa: E402
 from amd.model import store                                          # noqa: E402
 from amd.model.snapshot import (IDENTITY, NodeRecord, Snapshot, SubdivData, SurfaceData, TrimCurve,  # noqa: E402
@@ -118,6 +119,13 @@ def add_circle_trim(s, cu=0.5, cv=0.5, r=0.3):
     cps = [(u0 + (u1 - u0) * (cu + r * x), v0 + (v1 - v0) * (cv + r * y), w) for (x, y, w) in _CIRCLE]
     s.trim_curves.append(TrimCurve(2, [float(k) for k in _CIRCLE_KNOTS], cps))
     s.trimmed = True
+    # 和真实提取一样，再给一份“可见区域图”（圆内可见），用的是提取程序的同一个撒点算法
+
+    class _Shim(object):
+        @staticmethod
+        def is_point_active(u, v):
+            return 1 if ((u - u0) / (u1 - u0) - cu) ** 2 + ((v - v0) / (v1 - v0) - cv) ** 2 < r * r else 0
+    s.trim_mask = extract.trim_mask(_Shim, u0, u1, v0, v1)
     return s
 
 
@@ -148,7 +156,7 @@ def insert_knot_u(s, u):
         for c in r:
             cvs.extend((c[0] / c[3], c[1] / c[3], c[2] / c[3], c[3]))
     return SurfaceData(p, s.v_degree, n + 1, s.nv, U[:k + 1] + [float(u)] + U[k + 1:], list(s.v_knots), cvs,
-                       s.u_form, s.v_form, s.trimmed, copy.deepcopy(s.trim_curves))
+                       s.u_form, s.v_form, s.trimmed, copy.deepcopy(s.trim_curves), copy.deepcopy(s.trim_mask))
 
 
 def reverse_u(s):
@@ -285,7 +293,7 @@ def s06(new, rng):
 
 def s07(new, rng):
     s = _find(new, "part_A_srf_2")[0].surfaces[0]
-    s.trim_curves, s.trimmed = [], False
+    s.trim_curves, s.trimmed, s.trim_mask = [], False, None
     return [_row("part_A/part_A_srf_2", "part_A/part_A_srf_2", "TRIM_MODIFIED")]
 
 

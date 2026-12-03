@@ -8,4 +8,5 @@ dependencies:
   - pyinstaller
   - pytest
   - numpy
+  - libblas=*=*openblas   # 不用 MKL：打包体积小很多
   - scipy

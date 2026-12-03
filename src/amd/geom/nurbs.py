@@ -161,7 +161,8 @@ class Surface(object):
                 improved[idx] = True
                 step[todo] *= 0.5
             moved = np.maximum(np.abs(nu_ - u[act]) / du_scale, np.abs(nv_ - v[act]) / dv_scale)
+            flat = (d2[act] - newd2) <= 1e-13 * d2[act] + 1e-26         # 距离已经不再减小（例如沿着边滑动）
             u[act], v[act] = nu_, nv_
             S[act], Su[act], Sv[act], d2[act] = newS, newSu, newSv, newd2
-            done[act[(moved < tol) | ~improved]] = True
+            done[act[(moved < tol) | ~improved | flat]] = True
         return u, v, np.sqrt(d2), done

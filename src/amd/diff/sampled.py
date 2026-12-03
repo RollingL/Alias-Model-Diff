@@ -90,5 +90,8 @@ def make_deviation(cfg=None):
         if old.mesh is not None or new.mesh is not None or not (old.surfaces and new.surfaces):
             return _classify_mesh(old, new, cfg)
         m = deviation_surfaces(old.surfaces, old.global_matrix, new.surfaces, new.global_matrix, cfg)
-        return classify_metrics(old, new, m, cfg, not bound.same_structure(old, new))
+        repar = not bound.same_structure(old, new)
+        if not repar:          # 结构相同但控制点对不上号（例如曲面反向）：也算重新参数化
+            repar = bound.max_cv_displacement_world(old, new) > max(cfg.dist_tol, 4.0 * m.base_max)
+        return classify_metrics(old, new, m, cfg, repar)
     return deviation

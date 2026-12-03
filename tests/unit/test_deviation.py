@@ -148,7 +148,7 @@ def test_trim_added_is_visible_change():
     a = plane()
     b = with_mask(plane(), disc(0.5, 0.5, 0.3))
     m = dev(a, b)
-    assert m.base_max < 1e-9 and m.visible_max > 5.0 and m.needs_review
+    assert m.base_max < 1e-9 and m.visible_max > 5.0 and m.boundary_approx and not m.needs_review
 
 
 def test_same_trim_different_parameterization_is_approximate():

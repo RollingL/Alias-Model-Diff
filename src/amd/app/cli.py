@@ -2,11 +2,14 @@
 """命令行入口。目前有：
 
   amd worker extract ...        提取工作进程（内部使用，见 amd/alias_io/worker.py）
+  amd diff --old 旧.wire --new 新.wire --out 目录 [--no-export]
+                                比较两个版本：两个文件各提取一遍（同时进行），配对、判定，写出 diff_result.json
+                                和一份文本报告 diff_report_part*.txt（含偏差最大的对象名称）。导出还没有实现。
   amd extract-check --wire 文件.wire --out 目录
                                 里程碑 M1 的部署机验收：把同一个文件提取两遍，核对两份快照完全相同，
                                 并输出一份只有统计数字的文本报告（不含节点名称）。
 
-比较、导出等命令在后面的里程碑加入（见 docs/开发方案.md）。
+导出等命令在后面的里程碑加入（见 docs/开发方案.md）。
 """
 from __future__ import annotations
 
@@ -16,6 +19,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 
 from amd import textreport
@@ -257,6 +261,148 @@ def cmd_extract_check(args):
     return 0
 
 
+def _extract_pair(args, out, check):
+    """同时提取旧、新两个文件。返回 (快照路径列表, 统计列表)；失败时返回 (None, None) 并把原因写进 check。"""
+    base = ["extract", "--alias-dir", args.alias_dir, "--product-key", args.product_key,
+            "--product-version", args.product_version]
+    if args.fake_module:
+        base += ["--fake-module", args.fake_module]
+    jobs = [("旧", args.old, os.path.join(out, "old.amdsnap")), ("新", args.new, os.path.join(out, "new.amdsnap"))]
+    results, state, lock = {}, {"t": 0.0}, threading.Lock()
+
+    def work(tag, wire, snap):
+        def on_event(ev):
+            with lock:
+                if time.time() - state["t"] > 2:
+                    state["t"] = time.time()
+                    say("      [%s] %s %s" % (tag, ev.get("stage"), ev.get("done")))
+        tmp = snap + ".tmp"                      # 两个工作进程各用各的临时目录，文件同名也不会互相覆盖
+        os.makedirs(tmp, exist_ok=True)
+        results[tag] = run_worker(base + ["--work-dir", tmp, "--wire", wire, "--out", snap], on_event)
+        try:
+            os.rmdir(tmp)
+        except OSError:
+            pass
+    threads = [threading.Thread(target=work, args=j) for j in jobs]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    stats = []
+    for tag, wire, snap in jobs:
+        rc, last, tail = results[tag]
+        if rc != 0 or not last or last.get("event") != "done":
+            check.set("FAIL", "%s文件提取失败（退出码 %s）" % (tag, rc))
+            check.detail((last or {}).get("message") or "工作进程没有给出错误说明，可能是 Alias 库内部崩溃")
+            check.detail(tail)
+            return None, None
+        stats.append(last["stats"])
+    return [j[2] for j in jobs], stats
+
+
+def _histogram(values, tol):
+    """偏差分布（10 档，按容差的倍数分）。"""
+    edges = [0.0, 0.1, 0.5, 1.0, 2.0, 5.0, 10.0, 50.0, 100.0, 1000.0]
+    counts = [0] * len(edges)
+    for v in values:
+        k = max(i for i, e in enumerate(edges) if v >= e * tol)
+        counts[k] += 1
+    labels = ["%g~%g" % (edges[i] * tol, edges[i + 1] * tol) for i in range(len(edges) - 1)] + [">=%g" % (edges[-1] * tol)]
+    return "  ".join("%s: %d" % (a, b) for a, b in zip(labels, counts))
+
+
+def cmd_diff(args):
+    from amd import config
+    from amd.diff import result as R
+    from amd.diff import run as diff_run
+    out = os.path.abspath(args.out)
+    os.makedirs(out, exist_ok=True)
+    if bootstrap.needs_ascii_copy(out):
+        say("输出目录不能含中文或空格：%s" % out)
+        return 2
+    for p in (args.old, args.new):
+        if not os.path.isfile(p):
+            say("找不到文件：%s" % p)
+            return 2
+    cfg = config.load(args.config) if args.config else config.from_dict()
+    if args.tol:
+        cfg["tolerance"]["dist_mm"] = cfg["tolerance"]["boundary_mm"] = float(args.tol)
+    rep = textreport.Report("AMD-DIFF", "amd %s" % VERSION, GIT_COMMIT, BUILD_TIME, config.config_hash(cfg))
+    f = textreport.fmt
+    rep.header("旧文件 %s MB | 新文件 %s MB | 容差 %s mm | Python %d.%d.%d" % (
+        (f(os.path.getsize(args.old) / 2.0 ** 20, 4), f(os.path.getsize(args.new) / 2.0 ** 20, 4),
+         f(cfg["tolerance"]["dist_mm"], 4)) + sys.version_info[:3]))
+    c1, c2, c3 = rep.check("D01", "提取"), rep.check("D02", "配对"), rep.check("D03", "比较结论")
+    t0 = time.time()
+    say("[1/3] 同时提取两个文件 ...")
+    snaps, stats = _extract_pair(args, out, c1)
+    if snaps:
+        t_extract = time.time() - t0
+        c1.set("PASS" if all(s["errors"] == 0 for s in stats) else "WARN",
+               "节点 旧 %d / 新 %d 个，读取出错 %d / %d 处，共用时 %s 秒" % (
+                   stats[0]["nodes"], stats[1]["nodes"], stats[0]["errors"], stats[1]["errors"], f(t_extract, 4)))
+        for tag, s in zip(("旧", "新"), stats):
+            c1.fact("%s: 各类节点 %s；用时 %s 秒；内存峰值 %s MB" % (
+                tag, json.dumps(s["kinds"], sort_keys=True), f(s["total_seconds"], 4), f(s["peak_memory_mb"], 5)))
+            c1.fact("%s: 各阶段用时（秒） %s；壳和平面网格 %s" % (
+                tag, json.dumps({k: round(v, 1) for k, v in (s.get("timing") or {}).items()}, sort_keys=True),
+                json.dumps(s.get("shell_mesh") or {}, sort_keys=True)))
+        say("[2/3] 配对并比较 ...")
+        t1 = time.time()
+        try:
+            res = diff_run.diff_snapshots(snaps[0], snaps[1], cfg, lambda a, b: say("      已比较 %d / %d 对" % (a, b)))
+        except Exception as e:
+            c2.fail_with(e, "比较过程出错")
+            res = None
+        if res is not None:
+            res.meta["seconds"]["extract"] = round(t_extract, 3)
+            res.save(os.path.join(out, "diff_result.json"))
+            cnt, lv = res.counts(), res.meta["pair_levels"]
+            paired = sum(lv.values())
+            c2.set("PASS", "配对 %d 对（指纹相同 %d，同位置同名 %d，按形状 %d）；新增 %d，删除 %d" % (
+                paired, lv.get("L1", 0), lv.get("L2", 0), lv.get("L3", 0), cnt[R.ADDED], cnt[R.DELETED]))
+            c2.fact("只统计数量、不比较的对象: %s" % json.dumps(res.meta["count_only"], sort_keys=True))
+            c2.fact("配对用时 %s 秒；配对加比较共 %s 秒" % (f(res.meta["seconds"]["match"], 4), f(time.time() - t1, 4)))
+            c3.set("PASS", "  ".join("%s %d" % (R.STATUS_ZH[s], cnt[s]) for s in R.STATUSES))
+            c3.fact("待复核 %d；仅属性变化 %d；需要采样计算的 %d 对" % (cnt["NEEDS_REVIEW"], cnt["ATTR_ONLY"], res.meta["sampled_pairs"]))
+            flags = {}
+            for it in res.items:
+                for fl in it.flags:
+                    flags[fl] = flags.get(fl, 0) + 1
+            c3.fact("附加标记: %s" % json.dumps(flags, sort_keys=True))
+            devs = [it.max_dev for it in res.items if it.max_dev is not None and it.status not in (R.UNCHANGED,)]
+            c3.fact("偏差分布（毫米，不含未变化的）: %s" % _histogram(devs, cfg["tolerance"]["dist_mm"]))
+            notes = {}
+            for it in res.items:
+                for part in (it.note or "").split("；"):
+                    part = re.sub(r"[0-9.]+", "#", part)
+                    if part:
+                        notes[part] = notes.get(part, 0) + 1
+            for k, v in sorted(notes.items(), key=lambda kv: -kv[1])[:15]:
+                c3.fact("备注 %d 处: %s" % (v, k))
+            top = sorted((it for it in res.items if it.status in R.MODIFIED_STATUSES), key=lambda it: -(it.max_dev or 0.0))[:20]
+            rep.add("偏差最大的 %d 个对象" % len(top), [
+                "%s | %s%s | 最大偏差 %s mm | %s" % (it.new_path, R.STATUS_ZH[it.status], (" " + ",".join(it.flags)) if it.flags else "",
+                                                 f(it.max_dev if it.max_dev is not None else float("nan"), 5), it.note or "-")
+                for it in top])
+            review = [it for it in res.items if R.NEEDS_REVIEW in it.flags][:15]
+            rep.add("待复核的对象（前 %d 个）" % len(review), [
+                "%s | %s | 最大偏差 %s mm | %s" % (it.new_path or it.old_path, R.STATUS_ZH[it.status],
+                                               f(it.max_dev if it.max_dev is not None else float("nan"), 5), it.note or "-")
+                for it in review])
+        if not args.keep:
+            for p in snaps:
+                os.remove(p)
+    paths = rep.write(out, "diff_report")
+    say("")
+    for line in rep.header_lines():
+        say(line)
+    say("")
+    say("报告: %s" % paths[0])
+    say("请用记事本打开它，全选复制，贴回开发会话。")
+    return 0
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     for stream in (sys.stdout, sys.stderr):
@@ -277,8 +423,20 @@ def main(argv=None):
     ec.add_argument("--product-version", default=bootstrap.DEFAULT_PRODUCT_VERSION)
     ec.add_argument("--keep", action="store_true", help="保留两份快照文件")
     ec.add_argument("--fake-module", default="", help=argparse.SUPPRESS)
+    df = sub.add_parser("diff", help="比较两个版本的 .wire")
+    df.add_argument("--old", required=True)
+    df.add_argument("--new", required=True)
+    df.add_argument("--out", required=True, help="输出目录（纯英文路径）")
+    df.add_argument("--tol", default="", help="距离容差（毫米），默认 0.01")
+    df.add_argument("--config", default="")
+    df.add_argument("--no-export", action="store_true", help="只比较，不导出（目前只支持这种方式）")
+    df.add_argument("--alias-dir", default="auto")
+    df.add_argument("--product-key", default=bootstrap.DEFAULT_PRODUCT_KEY)
+    df.add_argument("--product-version", default=bootstrap.DEFAULT_PRODUCT_VERSION)
+    df.add_argument("--keep", action="store_true", help="保留两份快照文件")
+    df.add_argument("--fake-module", default="", help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
-    return cmd_extract_check(args)
+    return cmd_diff(args) if args.cmd == "diff" else cmd_extract_check(args)
 
 
 if __name__ == "__main__":
