@@ -145,9 +145,34 @@ def _same(a, b):
             diff += 1
             if not first and x is not None and y is not None:
                 fields = [f for f in ("key", "kind", "fp_world", "fp_local", "local_matrix", "global_matrix", "layer",
-                                      "shader", "visible", "surfaces", "subdiv") if getattr(x, f) != getattr(y, f)]
+                                      "shader", "visible", "surfaces", "subdiv", "mesh") if getattr(x, f) != getattr(y, f)]
                 first = "第 %d 个节点（%s）不同的项: %s" % (na, x.kind, ",".join(fields))
     return na, nb, diff, first
+
+
+def _kernel_check(c, snap):
+    """用真实数据抽样检验计算部分：自己比自己应为 0；平移 0.05 mm 后偏差不应超过 0.05 mm。"""
+    try:
+        from amd.geom import realcheck
+        k = realcheck.kernel_check(snap, progress=lambda n: say("      已检 %d 张" % n))
+    except Exception as e:
+        c.set("FAIL", "计算自检没能运行：%s: %s" % (type(e).__name__, str(e)[:120]))
+        return
+    f = textreport.fmt
+    ok = (k["errors"] == 0 and k["self_max"] < 1e-6 and k["self_boundary_max"] < 1e-6 and k["shift_over"] == 0
+          and k["mesh_self_max"] < 1e-6)
+    c.set("PASS" if ok and k["unconverged"] == 0 else ("WARN" if ok else "FAIL"),
+          "抽检 %d / %d 张曲面（其中裁剪 %d）；自比最大偏差 %s mm；平移 0.05 后超界 %d 张" % (
+              k["tested"], k["surfaces"], k["trimmed_tested"], f(k["self_max"], 3), k["shift_over"]))
+    c.fact("平移 0.05 mm 后的偏差范围 %s ~ %s mm；自比边界偏差 %s mm" % (
+        f(k["shift_min"] or 0.0, 6), f(k["shift_max"], 6), f(k["self_boundary_max"], 3)))
+    c.fact("采样点 %d 个；未收敛 %d 个；点数封顶 %d 张；需复核 %d 张；出错 %d 张 %s" % (
+        k["samples"], k["unconverged"], k["capped"], k["review"], k["errors"], json.dumps(k["error_kinds"], sort_keys=True)))
+    c.fact("用时 %s 秒（每张比两次）；最慢一张 %s 秒" % (f(k["seconds"], 4), f(k["slowest"], 4)))
+    c.fact("细分曲面 %d 个：极限曲面在局部坐标 %d、世界坐标 %d、节点没有变换 %d、没有极限曲面 %d" % (
+        k["subdivs"], k["limit_local"], k["limit_world"], k["limit_identity"], k["limit_none"]))
+    c.fact("壳和平面网格 %d 个：三角形 %d 个，总面积 %s mm2，自比最大偏差 %s mm" % (
+        k["meshes"], k["mesh_tris"], f(k["mesh_area"], 6), f(k["mesh_self_max"], 3)))
 
 
 def cmd_extract_check(args):
@@ -165,13 +190,14 @@ def cmd_extract_check(args):
     c1 = rep.check("E01", "提取")
     c2 = rep.check("E02", "两次提取是否完全相同")
     c3 = rep.check("E03", "数据统计")
+    c4 = rep.check("E04", "计算自检（抽样）")
     base = ["extract", "--wire", args.wire, "--work-dir", out, "--alias-dir", args.alias_dir,
             "--product-key", args.product_key, "--product-version", args.product_version]
     if args.fake_module:
         base += ["--fake-module", args.fake_module]
     snaps, stats = [], []
     for i in (1, 2):
-        say("[%d/3] 第 %d 次提取 ..." % (i, i))
+        say("[%d/4] 第 %d 次提取 ..." % (i, i))
         p = os.path.join(out, "check_%d.amdsnap" % i)
         state = {"t": 0.0}
 
@@ -199,9 +225,10 @@ def cmd_extract_check(args):
             textreport.fmt(os.path.getsize(snaps[0]) / 2.0 ** 20, 4)))
         c1.fact("各阶段用时（秒）: %s" % json.dumps({k: round(v, 1) for k, v in (s.get("timing") or {}).items()}, sort_keys=True))
         c1.fact("暂不读取几何的节点: %s" % json.dumps(s["unsupported"], ensure_ascii=False, sort_keys=True))
+        c1.fact("壳和平面整体网格化: %s" % json.dumps(s.get("shell_mesh") or {}, sort_keys=True))
         for k, v in sorted(_note_summary(s["notes"]).items(), key=lambda kv: -kv[1])[:25]:
             c1.fact("备注 %d 处: %s" % (v, k))
-        say("[3/3] 核对两份快照 ...")
+        say("[3/4] 核对两份快照 ...")
         na, nb, diff, first = _same(snaps[0], snaps[1])
         c2.set("PASS" if diff == 0 and na == nb else "FAIL", "节点 %d / %d，不同 %d 个" % (na, nb, diff))
         if first:
@@ -216,6 +243,8 @@ def cmd_extract_check(args):
         c3.fact("结构: 最大深度 %d；图层 %d 个；材质 %d 种；隐藏 %d；带历史 %d；实例 %d；没读到几何的 %s" % (
             m["depth"], m["layers"], m["shaders"], m["hidden"], m["history"], m["instanced"],
             json.dumps(m["no_geometry"], sort_keys=True)))
+        say("[4/4] 计算自检 ...")
+        _kernel_check(c4, snaps[0])
         if not args.keep:
             for p in snaps:
                 os.remove(p)

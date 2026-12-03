@@ -41,7 +41,7 @@ def test_snapshot_is_valid_and_complete(snap):
     c = s.counts()
     assert c["surface"] == 40 and c["subdiv"] == 1 and c["group"] == 4 and c["shell"] == 1
     assert stats["nodes"] == len(s.nodes) == n_after          # 临时网格节点都删掉了
-    assert stats["errors"] == 0 and stats["unsupported"] == {"shell": 1, "face": 1}
+    assert stats["errors"] == 0 and stats["unsupported"] == {} and stats["shell_mesh"]["nodes"] == 2
     assert s.meta["extractor_version"] == extract.EXTRACTOR_VERSION and s.meta["stats"]["trimmed"] == stats["trimmed"]
     assert all(n.fp_world and n.fp_local and n.bbox_world for n in s.nodes if n.has_geometry())
 
@@ -188,7 +188,7 @@ def test_extract_check_command(tmp_path):
     assert r.returncode == 0, text
     with open(os.path.join(out, "extract_check_report_part1.txt"), "rb") as f:
         rep = f.read().decode("utf-8")
-    assert "E01 PASS" in rep and "E02 PASS" in rep and "E03 PASS" in rep, rep
+    assert "E01 PASS" in rep and "E02 PASS" in rep and "E03 PASS" in rep and "E04 PASS" in rep, rep
     assert "不同 0 个" in rep and "曲面 25 张" in rep
     assert "srf_" not in rep and "部件" not in rep              # 报告里不能有节点名称
     assert not [f for f in os.listdir(out) if f.endswith((".amdsnap", ".wire", ".part"))]

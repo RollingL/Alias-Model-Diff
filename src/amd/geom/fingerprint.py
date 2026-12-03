@@ -6,6 +6,7 @@
   两个对象 fp_world 相同 = 完全没变；不同**不代表**有变化（可能只是重新参数化）。
 - fp_local：同上，但控制点用局部坐标。fp_local 相同而 fp_world 不同 = 只是被移动了。
 - 细分曲面：拓扑 + 顶点坐标 + 折痕。
+- 壳、平面：Alias 整体网格化得到的三角网格（顶点坐标 + 三角形）。同一份数据两次网格化结果相同。
 
 名称、图层、材质都不进指纹：它们的变化由附加标记（RENAMED 等）表达。
 """
@@ -85,6 +86,16 @@ def _hash_subdiv(h, sd, matrix, quantum):
         _put_floats(h, [_sig(w) for w in sorted(sd.crease_weight_bag)])
 
 
+def _hash_mesh(h, me, matrix, quantum):
+    h.update(("G|%d|%d|" % (len(me.verts) // 3, len(me.tris) // 3)).encode())
+    ints = []
+    for p in me.points():
+        w = transform_point(p, matrix)
+        ints.extend((_q(w[0], quantum), _q(w[1], quantum), _q(w[2], quantum)))
+    _put_ints(h, ints)
+    _put_ints(h, list(me.tris))
+
+
 def fingerprint(node, world=True, quantum=DEFAULT_QUANTUM_MM):
     """节点的指纹（40 位十六进制）。没有几何数据的节点返回 None。"""
     if not node.has_geometry():
@@ -96,6 +107,8 @@ def fingerprint(node, world=True, quantum=DEFAULT_QUANTUM_MM):
         _hash_surface(h, s, m, quantum)
     if node.subdiv is not None:
         _hash_subdiv(h, node.subdiv, m, quantum)
+    if node.mesh is not None:
+        _hash_mesh(h, node.mesh, m, quantum)
     return h.hexdigest()
 
 

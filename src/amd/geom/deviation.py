@@ -85,8 +85,9 @@ class _Side(object):
         self._vis_tree = None
 
     def project(self, P, dist_tol):
-        """返回 (距离, 曲面序号, u, v, 收敛标记)。先从最近的种子点出发；没收敛或距离偏大的点，
-        再从另外几个种子点出发各试一次，取最小的。"""
+        """返回 (距离, 曲面序号, u, v, 收敛标记)。先从最近的种子点出发。牛顿迭代可能停在“局部最近点”上，
+        所以对可疑的点（没收敛的、距离明显比大多数点大的、以及距离最大的一批）再从另外几个种子点出发
+        各试一次，取最小的。"""
         m = P.shape[0]
         k = min(4, self.seed_id.size)
         _, nn = self.seed_tree.query(P, k=k)
@@ -108,7 +109,12 @@ class _Side(object):
                 w = sel[better]
                 best[w], bi[w], bu[w], bv[w] = d[better], i, u[better], v[better]
                 conv[w] = ok[better]
-            todo = todo[(~conv[todo]) | (best[todo] > 0.5 * dist_tol)]
+            if r == 0:
+                sus = (~conv) | (best > max(0.5 * dist_tol, 2.0 * float(np.median(best))))
+                sus[np.argsort(best)[-64:]] = True
+                todo = np.nonzero(sus)[0]
+            else:
+                todo = todo[(~conv[todo]) | (best[todo] > 0.5 * dist_tol)]
         return best, bi, bu, bv, conv
 
     def state(self, i, u, v):

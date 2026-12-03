@@ -782,6 +782,12 @@ def surface_eval_closest_point(arg0, arg1):
 def tessellate_chord_height_deviation(node, tolerance):
     """假的网格化：在 20×20 网格上取点，裁剪面只保留中心在可见区域里的格子。输出是局部坐标。"""
     _need_init()
+    if "surf" not in node._d:                 # 壳、平面：假模块里没有它们的几何，给一个固定的小方片
+        d = _node("mesh", "mesh")
+        z = float(len(node._d["name"]))
+        d["mesh"] = {"v": [0.0, 0.0, z, 10.0, 0.0, z, 10.0, 10.0, z, 0.0, 10.0, z], "t": [0, 1, 2, 0, 2, 3], "uv": [0.0] * 8}
+        _S["top"].append(d)
+        return AlStatusCode.Success, _wrap(d)
     s = node._d["surf"]
     surf = node.surface()
     u0, u1, v0, v1 = s["ku"][0], s["ku"][-1], s["kv"][0], s["kv"][-1]

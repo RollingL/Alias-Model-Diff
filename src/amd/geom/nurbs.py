@@ -117,7 +117,7 @@ class Surface(object):
         uu, vv = np.meshgrid(a, b, indexing="ij")
         return uu.ravel(), vv.ravel()
 
-    def project(self, Q, u, v, iters=30, tol=1e-12):
+    def project(self, Q, u, v, iters=30, tol=1e-9):
         """把点 Q (m,3) 投影到曲面上（不考虑裁剪）。u、v 是初值。高斯–牛顿迭代，参数限制在定义域内。
         返回 (u, v, 距离, 收敛标记)。落在定义域边上的最近点也算收敛。"""
         Q = np.asarray(Q, dtype=float)

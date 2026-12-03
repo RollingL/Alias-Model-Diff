@@ -18,18 +18,21 @@ import math
 import time
 
 from amd.geom.fingerprint import compute_derived
-from amd.model.snapshot import IDENTITY, NodeRecord, SubdivData, SurfaceData, TrimMask, transform_point
+from amd.model.snapshot import IDENTITY, MeshData, NodeRecord, SubdivData, SurfaceData, TrimMask, transform_point
 
-EXTRACTOR_VERSION = 1
+EXTRACTOR_VERSION = 2
 TRIM_GRIDS = (32, 64, 128)       # 可见格子太少时依次加密
 TRIM_MIN_ACTIVE = 8
 TRIM_BISECT = 14                 # 二分次数：边界定位到格子宽度的 1/16384
 MESH_TOL = 0.01
+SHELL_TOL = 0.01              # 壳、平面整体网格化的弦高容差（毫米）
 
 
 class Options(object):
-    def __init__(self, trim_mask=True, trim_mesh=True, subdiv_limit=True, trim_grids=TRIM_GRIDS):
+    def __init__(self, trim_mask=True, trim_mesh=True, subdiv_limit=True, trim_grids=TRIM_GRIDS, shell_mesh=True,
+                 shell_tol=SHELL_TOL):
         self.trim_mask, self.trim_mesh, self.subdiv_limit, self.trim_grids = trim_mask, trim_mesh, subdiv_limit, trim_grids
+        self.shell_mesh, self.shell_tol = shell_mesh, shell_tol
 
 
 def _ename(x):
@@ -172,9 +175,10 @@ def trim_mask(surf, u0, u1, v0, v1, grids=TRIM_GRIDS):
     return TrimMask(G, mask, boundary)
 
 
-def mesh_area(A, node, tol=MESH_TOL):
-    """让 Alias 把节点网格化，返回 (面积, 三角形数)，然后删掉临时网格节点。顶点是世界坐标。"""
-    st, mnode = A.tessellate_chord_height_deviation_fast(node, tol)
+def node_mesh(A, node, tol=MESH_TOL, accurate=False):
+    """让 Alias 把节点网格化，返回 (顶点, 三角形)，然后删掉临时网格节点。顶点是世界坐标。取不到返回 (None, None)。"""
+    fn = A.tessellate_chord_height_deviation_accurate if accurate else A.tessellate_chord_height_deviation_fast
+    st, mnode = fn(node, tol)
     if mnode is None:
         return None, None
     try:
@@ -184,6 +188,14 @@ def mesh_area(A, node, tol=MESH_TOL):
         t = [int(x) for x in mesh.triangles()]
     finally:
         mnode.delete_object()
+    return v, t
+
+
+def mesh_area(A, node, tol=MESH_TOL):
+    """网格化后的 (面积, 三角形数)。"""
+    v, t = node_mesh(A, node, tol)
+    if v is None:
+        return None, None
     area = 0.0
     for k in range(0, len(t) - 2, 3):
         a, b, c = 3 * t[k], 3 * t[k + 1], 3 * t[k + 2]
@@ -282,11 +294,11 @@ def extract(A, writer, options=None, progress=None):
     """
     opt = options or Options()
     t0 = time.time()
-    stats = {"nodes": 0, "kinds": {}, "trimmed": 0, "errors": 0, "notes": {}, "unsupported": {},
-             "timing": {"walk": 0.0, "surface": 0.0, "mask": 0.0, "subdiv": 0.0, "mesh": 0.0, "derive": 0.0, "write": 0.0}}
+    stats = {"nodes": 0, "kinds": {}, "trimmed": 0, "errors": 0, "notes": {}, "unsupported": {}, "shell_mesh": {"nodes": 0, "verts": 0, "tris": 0},
+             "timing": {"walk": 0.0, "surface": 0.0, "mask": 0.0, "subdiv": 0.0, "mesh": 0.0, "shell": 0.0, "derive": 0.0, "write": 0.0}}
     T = stats["timing"]
     clock = time.perf_counter
-    records, pending = [], []
+    records, pending, shells = [], [], []
 
     def note(rec, text):
         stats["notes"].setdefault(rec.key_str, []).append(text)
@@ -325,7 +337,10 @@ def extract(A, writer, options=None, progress=None):
                 for n in ns:
                     note(rec, n)
             elif kind in ("shell", "face"):
-                stats["unsupported"][kind] = stats["unsupported"].get(kind, 0) + 1
+                if opt.shell_mesh:
+                    shells.append((rec, node))
+                else:
+                    stats["unsupported"][kind] = stats["unsupported"].get(kind, 0) + 1
         except Exception as e:
             stats["errors"] += 1
             rec.surfaces, rec.subdiv = [], None
@@ -345,6 +360,27 @@ def extract(A, writer, options=None, progress=None):
         if progress and (i + 1) % 500 == 0:
             progress(i + 1, len(pending), "mesh")
     T["mesh"] = clock() - t1
+    t1 = clock()
+    for rec, node in shells:                   # 壳和平面读不到里面的曲面，整体网格化
+        try:
+            v, t = node_mesh(A, node, opt.shell_tol, True)
+            if v is None or not t:
+                note(rec, "整体网格化没有结果")
+                stats["unsupported"][rec.kind] = stats["unsupported"].get(rec.kind, 0) + 1
+                continue
+            inv = invert_affine(rec.global_matrix) or IDENTITY
+            local = []
+            for k in range(0, len(v), 3):
+                local.extend(transform_point(v[k:k + 3], inv))
+            rec.mesh = MeshData(local, t)
+            sm = stats["shell_mesh"]
+            sm["nodes"] += 1
+            sm["verts"] += len(v) // 3
+            sm["tris"] += len(t) // 3
+        except Exception as e:
+            stats["errors"] += 1
+            note(rec, "整体网格化失败：%s" % str(e)[:80])
+    T["shell"] = clock() - t1
     t1 = clock()
     for rec in records:
         compute_derived(rec)

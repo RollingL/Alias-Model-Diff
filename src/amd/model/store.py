@@ -12,7 +12,7 @@ import os
 import sqlite3
 import struct
 
-from amd.model.snapshot import SCHEMA_VERSION, NodeRecord, Snapshot, SubdivData, SurfaceData, TrimCurve, TrimMask
+from amd.model.snapshot import SCHEMA_VERSION, MeshData, NodeRecord, Snapshot, SubdivData, SurfaceData, TrimCurve, TrimMask
 
 BATCH = 1000
 
@@ -36,6 +36,7 @@ CREATE TABLE trim_masks (
 CREATE TABLE subdivs (
   node_id INTEGER PRIMARY KEY, verts BLOB, face_counts BLOB, face_indices BLOB, crease_edges BLOB, crease_weights BLOB,
   crease_weight_bag BLOB);
+CREATE TABLE node_meshes (node_id INTEGER PRIMARY KEY, verts BLOB, tris BLOB);
 CREATE INDEX nodes_fp_world ON nodes (fp_world);
 CREATE INDEX nodes_kind ON nodes (kind);
 """
@@ -109,6 +110,8 @@ class SnapshotWriter(object):
                 _i(x for c in sd.creases for x in c[:2]), _f(c[2] for c in sd.creases), _f(sd.crease_weight_bag)))
             for i, s in enumerate(sd.limit_surfaces):
                 self._surface(nid, "limit", i, s)
+        if n.mesh is not None:
+            self.db.execute("INSERT INTO node_meshes VALUES (?,?,?)", (nid, _f(n.mesh.verts), _i(n.mesh.tris)))
         if self.count % BATCH == 0:
             self.db.commit()
 
@@ -185,6 +188,9 @@ def _node(db, r, with_geometry):
             e, w = _ui(sd[3]), _uf(sd[4])
             n.subdiv = SubdivData(_uf(sd[0]), _ui(sd[1]), _ui(sd[2]), [(e[2 * i], e[2 * i + 1], w[i]) for i in range(len(w))],
                                   _load_surfaces(db, r[0], "limit"), _uf(sd[5]))
+        me = db.execute("SELECT verts,tris FROM node_meshes WHERE node_id=?", (r[0],)).fetchone()
+        if me is not None:
+            n.mesh = MeshData(_uf(me[0]), _ui(me[1]))
     return n
 
 

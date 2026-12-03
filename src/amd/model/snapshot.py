@@ -19,7 +19,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 KINDS = ("group", "surface", "shell", "face", "subdiv", "curve", "mesh", "other")
 GEOMETRY_KINDS = ("surface", "shell", "face", "subdiv")          # 第一版参与比较的类型
 FORMS = ("open", "closed", "periodic")
@@ -167,6 +167,24 @@ class SubdivData:
 
 
 @dataclass
+class MeshData:
+    """壳或平面整体网格化得到的三角网格（局部坐标，毫米）。Alias 读不到壳里的各张曲面，只能这样比较。"""
+    verts: List[float]                     # 长度 顶点数*3
+    tris: List[int]                        # 长度 三角形数*3
+
+    def points(self):
+        v = self.verts
+        return [(v[i], v[i + 1], v[i + 2]) for i in range(0, len(v), 3)]
+
+    def validate(self):
+        n = len(self.verts) // 3
+        if len(self.verts) % 3 or len(self.tris) % 3:
+            raise ValueError("网格的顶点数组和三角形数组长度都应为 3 的倍数")
+        if any(i < 0 or i >= n for i in self.tris):
+            raise ValueError("三角形的顶点下标越界")
+
+
+@dataclass
 class NodeRecord:
     """结构树里的一个节点。"""
     key: Tuple[int, ...]
@@ -184,6 +202,7 @@ class NodeRecord:
     persistent_id: Optional[str] = None
     surfaces: List[SurfaceData] = field(default_factory=list)      # 曲面、平面 1 张；壳若干张
     subdiv: Optional[SubdivData] = None
+    mesh: Optional[MeshData] = None                                # 壳、平面：整体网格化的结果
     fp_world: Optional[str] = None
     fp_local: Optional[str] = None
     bbox_world: Optional[Tuple[float, ...]] = None                 # 控制点的世界包围盒 (xmin,ymin,zmin,xmax,ymax,zmax)
@@ -206,7 +225,7 @@ class NodeRecord:
         return self.key[:-1]
 
     def has_geometry(self):
-        return bool(self.surfaces) or self.subdiv is not None
+        return bool(self.surfaces) or self.subdiv is not None or self.mesh is not None
 
     def world_points(self):
         pts = []
@@ -214,6 +233,8 @@ class NodeRecord:
             pts.extend(s.points())
         if self.subdiv is not None:
             pts.extend(self.subdiv.points())
+        if self.mesh is not None:
+            pts.extend(self.mesh.points())
         return [transform_point(p, self.global_matrix) for p in pts]
 
     def validate(self):
@@ -233,6 +254,10 @@ class NodeRecord:
             s.validate()
         if self.subdiv is not None:
             self.subdiv.validate()
+        if self.mesh is not None:
+            if self.kind not in ("shell", "face"):
+                raise ValueError("只有壳和平面节点才带网格数据")
+            self.mesh.validate()
 
 
 @dataclass
