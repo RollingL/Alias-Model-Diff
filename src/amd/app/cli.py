@@ -197,6 +197,7 @@ def cmd_extract_check(args):
         c1.fact("打开文件 %s 秒；读取+撒点+网格化+写快照 %s 秒；快照文件 %s MB" % (
             textreport.fmt(s["open_seconds"], 4), textreport.fmt(s["seconds"], 4),
             textreport.fmt(os.path.getsize(snaps[0]) / 2.0 ** 20, 4)))
+        c1.fact("各阶段用时（秒）: %s" % json.dumps({k: round(v, 1) for k, v in (s.get("timing") or {}).items()}, sort_keys=True))
         c1.fact("暂不读取几何的节点: %s" % json.dumps(s["unsupported"], ensure_ascii=False, sort_keys=True))
         for k, v in sorted(_note_summary(s["notes"]).items(), key=lambda kv: -kv[1])[:25]:
             c1.fact("备注 %d 处: %s" % (v, k))

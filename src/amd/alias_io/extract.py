@@ -23,7 +23,7 @@ from amd.model.snapshot import IDENTITY, NodeRecord, SubdivData, SurfaceData, Tr
 EXTRACTOR_VERSION = 1
 TRIM_GRIDS = (32, 64, 128)       # 可见格子太少时依次加密
 TRIM_MIN_ACTIVE = 8
-TRIM_BISECT = 20
+TRIM_BISECT = 14                 # 二分次数：边界定位到格子宽度的 1/16384
 MESH_TOL = 0.01
 
 
@@ -282,7 +282,10 @@ def extract(A, writer, options=None, progress=None):
     """
     opt = options or Options()
     t0 = time.time()
-    stats = {"nodes": 0, "kinds": {}, "trimmed": 0, "errors": 0, "notes": {}, "unsupported": {}}
+    stats = {"nodes": 0, "kinds": {}, "trimmed": 0, "errors": 0, "notes": {}, "unsupported": {},
+             "timing": {"walk": 0.0, "surface": 0.0, "mask": 0.0, "subdiv": 0.0, "mesh": 0.0, "derive": 0.0, "write": 0.0}}
+    T = stats["timing"]
+    clock = time.perf_counter
     records, pending = [], []
 
     def note(rec, text):
@@ -301,18 +304,24 @@ def extract(A, writer, options=None, progress=None):
         try:
             if kind == "surface":
                 surf = geom.surface()
+                t1 = clock()
                 s = read_surface(surf)
+                T["surface"] += clock() - t1
                 if s.trimmed:
                     stats["trimmed"] += 1
                     if opt.trim_mask:
+                        t1 = clock()
                         s.trim_mask = trim_mask(surf, s.u_knots[0], s.u_knots[-1], s.v_knots[0], s.v_knots[-1], opt.trim_grids)
+                        T["mask"] += clock() - t1
                         if s.trim_mask.active_count() == 0:
                             note(rec, "裁剪后的可见区域过小，撒点没有取到")
                         if opt.trim_mesh:
                             pending.append((rec, node))
                 rec.surfaces = [s]
             elif kind == "subdiv":
+                t1 = clock()
                 rec.subdiv, ns = read_subdiv(A, geom, rec.global_matrix, opt.subdiv_limit)
+                T["subdiv"] += clock() - t1
                 for n in ns:
                     note(rec, n)
             elif kind in ("shell", "face"):
@@ -324,6 +333,8 @@ def extract(A, writer, options=None, progress=None):
         records.append(rec)
         if progress and len(records) % 500 == 0:
             progress(len(records), 0, "read")
+    T["walk"] = time.time() - t0 - T["surface"] - T["mask"] - T["subdiv"]
+    t1 = clock()
     for i, (rec, node) in enumerate(pending):
         try:
             m = rec.surfaces[0].trim_mask
@@ -333,9 +344,15 @@ def extract(A, writer, options=None, progress=None):
             note(rec, "网格化失败：%s" % str(e)[:80])
         if progress and (i + 1) % 500 == 0:
             progress(i + 1, len(pending), "mesh")
+    T["mesh"] = clock() - t1
+    t1 = clock()
     for rec in records:
         compute_derived(rec)
+    T["derive"] = clock() - t1
+    t1 = clock()
+    for rec in records:
         writer.add(rec)
+    T["write"] = clock() - t1
     stats["nodes"] = len(records)
     stats["seconds"] = time.time() - t0
     writer.set_meta("extractor_version", EXTRACTOR_VERSION)
