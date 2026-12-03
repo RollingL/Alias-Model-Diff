@@ -18,7 +18,8 @@ def tracked():
 
 def test_no_model_files_or_raw_reports():
     bad = [p for p in tracked() if p.lower().endswith((".wire", ".iges", ".igs", ".step", ".stp", ".exe", ".pyd", ".dll", ".zip"))
-           or os.path.basename(p).lower().startswith(("probe_report", "probe_00_report", "selftest_report"))]
+           or (os.path.basename(p).lower().startswith(("probe_report", "probe_00_report", "selftest_report", "stubs_part"))
+               and p.lower().endswith(".txt"))]   # docs/probe_report.md 只记结论，允许提交
     assert not bad, bad
 
 
