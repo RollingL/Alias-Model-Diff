@@ -30,8 +30,19 @@ def self_test(report, run_dir="", diff=None):
         from PySide6.QtCore import Qt
         from PySide6.QtWidgets import QApplication
         from amd.app.gui import runner, treedata as T
-        from amd.app.gui.window import MainWindow
+        from amd.app.gui.window import MainWindow, setup_app
         app = QApplication.instance() or QApplication(sys.argv[:1])
+        if os.environ.get("AMD_SELFTEST_DARK"):          # 模拟系统开着深色模式：先给一套深色配色，再看我们能不能扳回浅色
+            from PySide6.QtGui import QColor, QPalette
+            dark = QPalette(QColor("#202020"))
+            for role in (QPalette.WindowText, QPalette.Text, QPalette.ButtonText):
+                dark.setColor(role, QColor("#ffffff"))
+            dark.setColor(QPalette.Base, QColor("#2b2b2b"))
+            app.setPalette(dark)
+            if os.environ["AMD_SELFTEST_DARK"] == "raw":
+                app.setStyleSheet("")
+        if os.environ.get("AMD_SELFTEST_DARK") != "raw":
+            setup_app(app)
         w = MainWindow()
         w.show()
         t = time.time()
@@ -119,14 +130,11 @@ def main(argv=None):
         run_dir = argv[argv.index("--run-dir") + 1] if "--run-dir" in argv else ""
         diff = argv[argv.index("--diff") + 1:argv.index("--diff") + 4] if "--diff" in argv else None
         return self_test(report, run_dir, diff)
-    from PySide6.QtGui import QFont
     from PySide6.QtWidgets import QApplication
-    from amd.app.gui.window import APP_NAME, MainWindow
+    from amd.app.gui.window import APP_NAME, MainWindow, setup_app
     app = QApplication(sys.argv[:1])
     app.setApplicationName(APP_NAME)
-    app.setStyle("Fusion")
-    if os.name == "nt":
-        app.setFont(QFont("Microsoft YaHei UI", 9))
+    setup_app(app)
     w = MainWindow()
     w.show()
     return app.exec()

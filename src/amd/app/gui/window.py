@@ -32,7 +32,19 @@ KIND_FILTERS = (("", "全部种类"), ("surface", "曲面"), ("shell", "壳"), (
 FLAG_FILTERS = (("", "全部标记"),) + tuple((f, T.FLAG_ZH[f]) for f in R.FLAGS)
 
 STYLE = """
-QMainWindow, QDialog { background: #f4f5f7; }
+QWidget { color: #1f2328; }
+QMainWindow, QDialog, QMessageBox, QMenu { background: #f4f5f7; }
+QMenu::item:selected { background: #2563eb; color: #ffffff; }
+QMenu::item:disabled { color: #a0a6ae; }
+QToolTip { background: #ffffff; color: #1f2328; border: 1px solid #c3c9d1; }
+QTreeView::item:selected, QTableView::item:selected, QListWidget::item:selected { background: #dbe7ff; color: #1f2328; }
+QHeaderView::section { background: #eef0f3; color: #1f2328; border: 0; border-right: 1px solid #d9dde3; border-bottom: 1px solid #d9dde3; padding: 4px 6px; }
+QTabBar::tab { background: #e6e9ee; color: #1f2328; padding: 6px 14px; border: 1px solid #d9dde3; border-bottom: 0; }
+QTabBar::tab:selected { background: #ffffff; font-weight: bold; }
+QTabWidget::pane { border: 1px solid #d9dde3; background: #ffffff; }
+QComboBox QAbstractItemView { background: #ffffff; color: #1f2328; selection-background-color: #2563eb; selection-color: #ffffff; }
+QLineEdit, QPlainTextEdit, QTextBrowser { selection-background-color: #2563eb; selection-color: #ffffff; }
+QListWidget { background: #ffffff; border: 1px solid #d9dde3; }
 QGroupBox { background: #ffffff; border: 1px solid #d9dde3; border-radius: 6px; margin-top: 10px; padding: 8px; }
 QGroupBox::title { subcontrol-origin: margin; left: 10px; padding: 0 4px; color: #57606a; }
 QPushButton { padding: 5px 14px; border: 1px solid #c3c9d1; border-radius: 4px; background: #ffffff; }
@@ -50,6 +62,33 @@ QProgressBar { border: 1px solid #c3c9d1; border-radius: 4px; text-align: center
 QProgressBar::chunk { background: #2563eb; border-radius: 3px; }
 QLabel#hint { color: #57606a; }
 """
+
+
+def setup_app(app):
+    """界面固定用浅色显示。Windows 开着深色模式时，Qt 默认会把文字变成白色，而我们的底色是白的，字就看不见了
+    （部署机上遇到过）。所以这里明确指定：Fusion 风格、浅色配色、每一种文字和底色。"""
+    from PySide6.QtGui import QColor, QFont, QPalette
+    app.setStyle("Fusion")
+    try:
+        app.styleHints().setColorScheme(Qt.ColorScheme.Light)          # Qt 6.8 起才有
+    except (AttributeError, TypeError):
+        pass
+    pal = QPalette()
+    text, dim, white, back = QColor("#1f2328"), QColor("#a0a6ae"), QColor("#ffffff"), QColor("#f4f5f7")
+    for group in (QPalette.Active, QPalette.Inactive, QPalette.Disabled):
+        t = dim if group == QPalette.Disabled else text
+        for role, c in ((QPalette.Window, back), (QPalette.WindowText, t), (QPalette.Base, white),
+                        (QPalette.AlternateBase, QColor("#f7f8fa")), (QPalette.Text, t), (QPalette.Button, white),
+                        (QPalette.ButtonText, t), (QPalette.ToolTipBase, white), (QPalette.ToolTipText, text),
+                        (QPalette.PlaceholderText, QColor("#8b929c")), (QPalette.Highlight, QColor("#2563eb")),
+                        (QPalette.HighlightedText, white), (QPalette.BrightText, QColor("#dc2626")),
+                        (QPalette.Link, QColor("#2563eb")), (QPalette.Light, white), (QPalette.Midlight, QColor("#e6e9ee")),
+                        (QPalette.Mid, QColor("#c3c9d1")), (QPalette.Dark, QColor("#8b929c")), (QPalette.Shadow, QColor("#57606a"))):
+            pal.setColor(group, role, c)
+    app.setPalette(pal)
+    if os.name == "nt":
+        app.setFont(QFont("Microsoft YaHei UI", 9))
+    app.setStyleSheet(STYLE)
 
 
 def app_dir():
@@ -166,7 +205,6 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.setWindowTitle(APP_NAME)
         self.resize(1360, 860)
-        self.setStyleSheet(STYLE)
         self.data = None
         self.cfg = config.from_dict()
         self.run = runner.CliRun(self)

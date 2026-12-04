@@ -197,6 +197,7 @@ jobs:
           AMD_FAKE_MODULE: ${{ github.workspace }}\tests\fakes\fake_alias_api_om.py
           AMD_APP_DIR: ${{ runner.temp }}\gui_app
           AMD_CACHE_DIR: ${{ runner.temp }}\gui_cache
+          AMD_SELFTEST_DARK: "1"          # 模拟系统深色模式，截图里文字必须看得清
         run: |
           start /wait "" "stage\%NAME%\AliasModelDiff\AliasModelDiff.exe" --self-test "%RUNNER_TEMP%\gui_selftest.txt" --run-dir "%RUNNER_TEMP%\amd_df" --diff "%CD%\smoke_demo2.wire" "%CD%\smoke_demo.wire" "%RUNNER_TEMP%\gui_out"
           type "%RUNNER_TEMP%\gui_selftest.txt"
@@ -226,3 +227,4 @@ jobs:
 # 2026-12-04：加入导出（M4）后重新打包
 # 2026-12-04：加入网页报告、缓存、诊断、并行比较（M5）后重新打包
 # 2026-12-04：加入图形界面（M6）后重新打包
+# 2026-12-04：界面固定用浅色显示（部署机深色模式下文字看不见）后重新打包

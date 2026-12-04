@@ -45,6 +45,55 @@ def win(app, tmp_path, monkeypatch):
     w.close()
 
 
+def test_text_stays_readable_when_windows_is_in_dark_mode(app, tmp_path, monkeypatch):
+    """部署机开着深色模式时出现过白字印在白底上。固定用浅色后，每个控件的文字都必须比它的底色深得多。"""
+    from PySide6.QtGui import QColor, QPalette
+    from PySide6.QtWidgets import QAbstractButton, QComboBox, QLabel, QLineEdit
+    from amd.app.gui import treedata as T
+    from amd.app.gui.window import MainWindow, setup_app
+    monkeypatch.setenv("AMD_APP_DIR", str(tmp_path / "appdata"))
+    old_pal, old_css, old_style = app.palette(), app.styleSheet(), app.style().objectName()
+    dark = QPalette(QColor("#202020"))
+    for role in (QPalette.WindowText, QPalette.Text, QPalette.ButtonText):
+        dark.setColor(role, QColor("#ffffff"))
+    app.setPalette(dark)
+    try:
+        setup_app(app)
+        w = MainWindow()
+        d = T.synthetic(3000)
+        d.run_dir = ""
+        w.set_data(d)
+        w.show()
+        app.processEvents()
+        img = w.grab().toImage()
+
+        def dark_and_light(widget):
+            """控件区域里最深和最浅的像素亮度：有字的控件应该同时有深色（字）和浅色（底）。"""
+            tl = widget.mapTo(w, widget.rect().topLeft())
+            vals = [img.pixelColor(tl.x() + x, tl.y() + y).lightness()
+                    for x in range(2, widget.width() - 2, 2) for y in range(2, widget.height() - 2, 2)]
+            return min(vals), max(vals)
+
+        checked = 0
+        for cls in (QLabel, QAbstractButton, QComboBox, QLineEdit):
+            for x in w.findChildren(cls):
+                text = x.currentText() if isinstance(x, QComboBox) else (x.text() or (x.placeholderText() if isinstance(x, QLineEdit) else ""))
+                if not x.isVisible() or not x.isEnabled() or not text.strip() or x.width() < 20 or x.objectName() == "primary":
+                    continue
+                lo, hi = dark_and_light(x)
+                assert hi > 200 and lo < 170, "%s %r 看不清（最深 %d，最浅 %d）" % (cls.__name__, text[:12], lo, hi)
+                checked += 1
+        assert checked > 25
+        for view in (w.tree.viewport(), w.detail.viewport()):
+            lo, hi = dark_and_light(view)
+            assert hi > 240 and lo < 150
+        w.close()
+    finally:
+        app.setStyle(old_style)
+        app.setPalette(old_pal)
+        app.setStyleSheet(old_css)
+
+
 def _wait(app, cond, seconds=60):
     t = time.time()
     while not cond():
