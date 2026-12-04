@@ -166,3 +166,53 @@ def test_ambiguous_shape_pair_is_not_flagged_when_geometry_confirms_it():
     assert res.meta["pair_levels"] == {"L3": 2}
     for it in res.items:
         assert it.status == R.GEOMETRY_MODIFIED and R.NEEDS_REVIEW not in it.flags and it.confidence < 0.1, (it.status, it.note)
+
+
+def test_parallel_compare_gives_exactly_the_serial_result(tmp_path, monkeypatch):
+    import copy
+    import random
+    from amd.model.snapshot import Snapshot
+    rng = random.Random(11)
+    old, new = [_grp((0,), ("g",))], [_grp((0,), ("g",))]
+    for i in range(12):
+        s = G.rand_surface(rng)
+        t = copy.deepcopy(s)
+        c = t.cv(1, 1)
+        t.set_cv(1, 1, (c[0], c[1], c[2] + 0.1 * (i + 1), c[3]))
+        old.append(_leaf((0, i), ("g", "s%d" % i), s, (120.0 * i, 0.0, 0.0)))
+        new.append(_leaf((0, i), ("g", "s%d" % i), t, (120.0 * i, 0.0, 0.0)))
+    po, pn = str(tmp_path / "o.amdsnap"), str(tmp_path / "n.amdsnap")
+    store.write_snapshot(po, Snapshot(old, {}))
+    store.write_snapshot(pn, Snapshot(new, {}))
+    monkeypatch.setattr(run, "PARALLEL_MIN", 1)
+    monkeypatch.setattr(run, "PARALLEL_CHUNK", 3)
+    a = run.diff_snapshots(po, pn, CFG, workers=1)
+    b = run.diff_snapshots(po, pn, CFG, workers=3)
+    assert a.meta["sampled_pairs"] == b.meta["sampled_pairs"] == 12 and b.meta["workers"] == 3
+    for r in (a, b):
+        for k in ("seconds", "workers", "old", "new"):
+            r.meta.pop(k, None)
+    assert a.to_json() == b.to_json()
+    assert all(it.status == R.GEOMETRY_MODIFIED and it.max_dev > 0.01 for it in a.items)
+
+
+def test_diag_of_one_modified_object(tmp_path):
+    import copy
+    import random
+    from amd.app import diag
+    from amd.model.snapshot import Snapshot
+    s = G.rand_surface(random.Random(3))
+    t = copy.deepcopy(s)
+    c = t.cv(2, 2)
+    t.set_cv(2, 2, (c[0], c[1], c[2] + 0.5, c[3]))
+    old = [_grp((0,), ("g",)), _leaf((0, 0), ("g", "door_outer"), s), _leaf((0, 1), ("g", "door_inner"), copy.deepcopy(s), (0, 0, 50))]
+    new = [_grp((0,), ("g",)), _leaf((0, 0), ("g", "door_outer"), t), _leaf((0, 1), ("g", "door_inner"), copy.deepcopy(s), (0, 0, 50))]
+    po, pn = str(tmp_path / "o.amdsnap"), str(tmp_path / "n.amdsnap")
+    store.write_snapshot(po, Snapshot(old, {}))
+    store.write_snapshot(pn, Snapshot(new, {}))
+    res = run.diff_snapshots(po, pn, CFG, workers=1)
+    lines = diag.node_report(res, "door_outer", CFG, po, pn)
+    text = "\n".join(lines)
+    assert len(lines) <= diag.MAX_LINES and "结论: 几何修改" in text and "偏差最大点" in text and "附近的控制点" in text, text
+    assert "有 2 个对象符合" in diag.node_report(res, "door", CFG, po, pn)[0]
+    assert "没有找到" in diag.node_report(res, "nothing", CFG, po, pn)[0]

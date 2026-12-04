@@ -161,7 +161,7 @@ jobs:
           mkdir -p "stage/$NAME"
           cp -r dist/amd_probe "stage/$NAME/amd_probe"
           cp -r dist/amd "stage/$NAME/amd"
-          cp probes/probe_00_env.bat probes/run_probe.bat probes/run_probe2.bat probes/run_extract_check.bat probes/run_diff.bat "stage/$NAME/"
+          cp probes/probe_00_env.bat probes/run_probe.bat probes/run_probe2.bat probes/run_extract_check.bat probes/run_diff.bat probes/run_diag.bat "stage/$NAME/"
           mkdir -p "stage/$NAME/script_fallback"
           cp probes/amd_probe.py probes/amd_probe_buildinfo.py "stage/$NAME/script_fallback/"
           # 操作说明：文件名用英文（避免解压时中文文件名乱码），内容是带 BOM 的 UTF-8，记事本可以直接打开
@@ -183,3 +183,4 @@ jobs:
 # 2026-12-04：收敛判据调整后重新打包
 # 2026-12-04：配对校准（整体移动层、事后否决）后重新打包
 # 2026-12-04：加入导出（M4）后重新打包
+# 2026-12-04：加入网页报告、缓存、诊断、并行比较（M5）后重新打包

@@ -44,11 +44,45 @@ def result_key(old_snapshot_key, new_snapshot_key, cfg_hash, algo_version=ALGO_V
     return _key("diff", old_snapshot_key, new_snapshot_key, cfg_hash, algo_version)
 
 
+def default_root(configured=""):
+    """缓存目录。配置里的环境变量（例如 %LOCALAPPDATA%）展开不了时，退回到用户主目录下。"""
+    root = os.path.expandvars(configured or "")
+    if not root or "%" in root or "$" in root:
+        root = os.path.join(os.path.expanduser("~"), ".AliasModelDiff", "cache")
+    return os.path.abspath(root)
+
+
+def trim(root, max_bytes, keep=()):
+    """缓存超过上限时，从最久没用过的开始删。keep 里的文件不删。返回删掉的文件数。"""
+    keep = set(os.path.abspath(k) for k in keep)
+    files = []
+    try:
+        for name in os.listdir(root):
+            p = os.path.join(root, name)
+            if os.path.isfile(p) and name.startswith(("snap_", "diff_")):
+                files.append((os.path.getmtime(p), os.path.getsize(p), p))
+    except OSError:
+        return 0
+    total, removed = sum(f[1] for f in files), 0
+    for _, size, p in sorted(files):
+        if total <= max_bytes:
+            break
+        if os.path.abspath(p) in keep:
+            continue
+        try:
+            os.remove(p)
+            total -= size
+            removed += 1
+        except OSError:
+            pass
+    return removed
+
+
 class CacheDir(object):
     """缓存目录里的文件定位。只管路径，不管内容。"""
 
     def __init__(self, root, enabled=True):
-        self.root = os.path.expandvars(root)
+        self.root = default_root(root)
         self.enabled = enabled
 
     def snapshot_path(self, key):
@@ -59,7 +93,13 @@ class CacheDir(object):
 
     def lookup(self, path):
         """命中返回路径，否则返回 None。"""
-        return path if self.enabled and os.path.isfile(path) and os.path.getsize(path) > 0 else None
+        if self.enabled and os.path.isfile(path) and os.path.getsize(path) > 0:
+            try:
+                os.utime(path, None)              # 记下“最近用过”，清理时最后才删
+            except OSError:
+                pass
+            return path
+        return None
 
     def prepare(self, path):
         """写缓存前调用：建目录，返回临时文件路径；写完后用 commit 改名，避免留下写了一半的文件。"""

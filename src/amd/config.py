@@ -33,7 +33,7 @@ DEFAULTS = {
     },
     "performance": {"parallel_extract": "auto", "compute_workers": "auto", "max_memory_gb": 45},
     "textreport": {"max_lines": 0, "max_kb": 100, "coord_sig_digits": 6},
-    "cache": {"enabled": True, "dir": "%LOCALAPPDATA%/AliasModelDiff/cache"},
+    "cache": {"enabled": True, "dir": "%LOCALAPPDATA%/AliasModelDiff/cache", "max_gb": 20},
 }
 
 EXPORT_MODES = ("all", "added", "modified", "manual")

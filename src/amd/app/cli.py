@@ -278,45 +278,67 @@ def cmd_extract_check(args):
     return 0
 
 
-def _extract_pair(args, out, check):
-    """依次提取旧、新两个文件。返回 (快照路径列表, 统计列表)；失败时返回 (None, None) 并把原因写进 check。"""
+def _extract_pair(args, out, check, cache=None, quantum=1e-6):
+    """依次提取旧、新两个文件。返回 (快照路径列表, 统计列表, 快照键列表)；失败时返回 (None, None, None) 并把原因写进 check。
+    cache 是 CacheDir：命中时直接用缓存里的快照；没命中时把新提取的快照放进缓存。不给 cache 时快照放在输出目录。"""
+    from amd.alias_io import extract as extract_mod
+    from amd.cache import cache as cache_mod
+    from amd.model import store
     base = ["extract", "--alias-dir", args.alias_dir, "--product-key", args.product_key,
             "--product-version", args.product_version]
     if args.fake_module:
         base += ["--fake-module", args.fake_module]
     jobs = [("旧", args.old, os.path.join(out, "old.amdsnap")), ("新", args.new, os.path.join(out, "new.amdsnap"))]
-    results, state, lock = {}, {"t": 0.0}, threading.Lock()
+    state = {"t": 0.0}
+    snaps, stats, keys = [], [], []
+    for k, (tag, wire, snap) in enumerate(jobs):          # 一个一个来：Alias 不允许两个进程同时初始化（第二个报错 31）
+        key, commit_tmp = None, None
+        if cache is not None:
+            say("      [%s] 计算文件校验码 ..." % tag)
+            sha = cache_mod.file_sha256(wire)
+            key = cache_mod.snapshot_key(sha, "%s|%s" % (args.product_version, GIT_COMMIT), extract_mod.EXTRACTOR_VERSION, quantum)
+            final = cache.snapshot_path(key)
+            hit = cache.lookup(final)
+            if hit:
+                try:
+                    st = dict(store.read_meta(hit).get("stats") or {})
+                    st["nodes"], st["errors"]              # 缓存里的快照必须带完整统计，否则当作没命中
+                    st.update(cached=True, total_seconds=0.0, peak_memory_mb=0.0)
+                    say("      [%s] 这个文件以前读取过，直接用缓存" % tag)
+                    snaps.append(hit), stats.append(st), keys.append(key)
+                    continue
+                except Exception:
+                    pass
+            commit_tmp = cache.prepare(final)
+            snap = commit_tmp
 
-    def work(tag, wire, snap):
-        def on_event(ev):
-            with lock:
-                if time.time() - state["t"] > 2:
-                    state["t"] = time.time()
-                    say("      [%s] %s %s" % (tag, ev.get("stage"), ev.get("done")))
-        tmp = snap + ".tmp"                      # 两个工作进程各用各的临时目录，文件同名也不会互相覆盖
+        def on_event(ev, tag=tag):
+            if time.time() - state["t"] > 2:
+                state["t"] = time.time()
+                say("      [%s] %s %s" % (tag, ev.get("stage"), ev.get("done")))
+        tmp = os.path.join(out, "extract_tmp_%d" % k)
         os.makedirs(tmp, exist_ok=True)
-        results[tag] = run_worker(base + ["--work-dir", tmp, "--wire", wire, "--out", snap], on_event)
+        rc, last, tail = run_worker(base + ["--work-dir", tmp, "--wire", wire, "--out", snap], on_event)
         try:
             os.rmdir(tmp)
         except OSError:
             pass
-    for j in jobs:          # 一个一个来：部署机实测，Alias 不允许两个进程同时初始化（第二个报错 31）
-        work(*j)
-        rc, last, _ = results[j[0]]
-        if rc != 0 or not last or last.get("event") != "done":
-            break
-    stats = []
-    for tag, wire, snap in jobs:
-        if tag not in results:
-            break
-        rc, last, tail = results[tag]
         if rc != 0 or not last or last.get("event") != "done":
             check.set("FAIL", "%s文件提取失败（退出码 %s）" % (tag, rc))
             check.detail((last or {}).get("message") or "工作进程没有给出错误说明，可能是 Alias 库内部崩溃")
             check.detail(tail)
-            return None, None
-        stats.append(last["stats"])
-    return [j[2] for j in jobs], stats
+            for p in (snap, snap + ".part"):
+                if os.path.exists(p):
+                    os.remove(p)
+            if cache is None:
+                for p in snaps:
+                    if os.path.exists(p):
+                        os.remove(p)
+            return None, None, None
+        if commit_tmp:
+            snap = cache.commit(commit_tmp)
+        snaps.append(snap), stats.append(last["stats"]), keys.append(key)
+    return snaps, stats, keys
 
 
 def _histogram(values, tol):
@@ -340,6 +362,28 @@ def _l3_table(stats):
         cnt = [sum(1 for r in sel if r >= rb[k] and (k + 1 == len(rb) or r < rb[k + 1])) for k in range(len(rb))]
         rows.append("相似度%.1f~: %s" % (lo, "/".join(map(str, cnt))))
     return "按形状配对：偏差占对象大小的比例（档位 %s 起）各有几对 | %s" % ("、".join("%g" % r for r in rb), "  ".join(rows))
+
+
+def _write_reports(args, cfg, rep, res, out):
+    """留在部署机上看的网页报告和表格（D07）。"""
+    from amd.diff import report as report_mod
+    c = rep.check("D07", "网页报告和表格")
+    try:
+        info = [("旧文件", os.path.basename(args.old)), ("新文件", os.path.basename(args.new)),
+                ("距离容差", "%s mm" % textreport.fmt(cfg["tolerance"]["dist_mm"], 4)),
+                ("生成时间", time.strftime("%Y-%m-%d %H:%M")), ("程序", "amd %s（%s）" % (VERSION, GIT_COMMIT[:10])),
+                ("报告编号", rep.report_id)]
+        sections = [("%s %s %s | %s" % (ck.cid, ck.status, ck.title, ck.summary), list(ck.facts))
+                    for ck in rep.checks if ck is not c]
+        h, v = os.path.join(out, "diff_report.html"), os.path.join(out, "diff_report.csv")
+        report_mod.write_html(res, h, info=info, sections=sections)
+        report_mod.write_csv(res, v)
+        c.set("PASS", "网页报告 %s MB，表格 %s MB，共 %d 行" % (
+            textreport.fmt(os.path.getsize(h) / 2.0 ** 20, 3), textreport.fmt(os.path.getsize(v) / 2.0 ** 20, 3), len(res.items)))
+        c.fact("网页报告: %s（双击用浏览器打开，不需要联网）" % h)
+        c.fact("表格: %s（可以用 Excel 打开）" % v)
+    except Exception as e:
+        c.fail_with(e, "写报告出错")
 
 
 def _export(args, cfg, rep, res, snaps, out):
@@ -461,27 +505,50 @@ def cmd_diff(args):
     c1, c2, c3 = rep.check("D01", "提取"), rep.check("D02", "配对"), rep.check("D03", "比较结论")
     t0 = time.time()
     say("[1/3] 依次提取两个文件 ...")
-    snaps, stats = _extract_pair(args, out, c1)
+    from amd.cache import cache as cache_mod
+    cache = None
+    if cfg["cache"]["enabled"] and not args.no_cache:
+        cache = cache_mod.CacheDir(args.cache_dir or cfg["cache"]["dir"])
+    snaps, stats, keys = _extract_pair(args, out, c1, cache, cfg["tolerance"]["fingerprint_quantum_mm"])
     if snaps:
         t_extract = time.time() - t0
         c1.set("PASS" if all(s["errors"] == 0 for s in stats) else "WARN",
                "节点 旧 %d / 新 %d 个，读取出错 %d / %d 处，共用时 %s 秒" % (
                    stats[0]["nodes"], stats[1]["nodes"], stats[0]["errors"], stats[1]["errors"], f(t_extract, 4)))
         for tag, s in zip(("旧", "新"), stats):
-            c1.fact("%s: 各类节点 %s；用时 %s 秒；内存峰值 %s MB" % (
-                tag, json.dumps(s["kinds"], sort_keys=True), f(s["total_seconds"], 4), f(s["peak_memory_mb"], 5)))
+            c1.fact("%s: 各类节点 %s；%s" % (tag, json.dumps(s["kinds"], sort_keys=True),
+                                       "取自缓存，没有重新读取（下面是当初读取时的各阶段用时）" if s.get("cached") else
+                                       "用时 %s 秒；内存峰值 %s MB" % (f(s["total_seconds"], 4), f(s["peak_memory_mb"], 5))))
             c1.fact("%s: 各阶段用时（秒） %s；壳和平面网格 %s" % (
                 tag, json.dumps({k: round(v, 1) for k, v in (s.get("timing") or {}).items()}, sort_keys=True),
                 json.dumps(s.get("shell_mesh") or {}, sort_keys=True)))
         say("[2/3] 配对并比较 ...")
         t1 = time.time()
-        try:
-            res = diff_run.diff_snapshots(snaps[0], snaps[1], cfg, lambda a, b: say("      已比较 %d / %d 对" % (a, b)))
-        except Exception as e:
-            c2.fail_with(e, "比较过程出错")
-            res = None
+        res, rpath, from_cache = None, None, False
+        if cache is not None:
+            rpath = cache.result_path(cache_mod.result_key(keys[0], keys[1], config.config_hash(cfg),
+                                                           "%s|%s" % (cache_mod.ALGO_VERSION, GIT_COMMIT)))
+            if cache.lookup(rpath):
+                try:
+                    res, from_cache = R.DiffResult.load(rpath), True
+                    say("      这两个文件用同样的设置比较过，直接用上次的结果")
+                except Exception:
+                    res = None
+        if res is None:
+            try:
+                res = diff_run.diff_snapshots(snaps[0], snaps[1], cfg, lambda a, b: say("      已比较 %d / %d 对" % (a, b)))
+            except Exception as e:
+                c2.fail_with(e, "比较过程出错")
         if res is not None:
-            res.meta["seconds"]["extract"] = round(t_extract, 3)
+            if not from_cache:
+                res.meta["seconds"]["extract"] = round(t_extract, 3)
+                if rpath:
+                    try:
+                        res.save(cache.prepare(rpath))
+                        cache.commit(rpath + ".tmp")
+                    except OSError:
+                        pass
+            res.meta["snapshots"] = list(snaps) if cache is not None or args.keep else []
             res.save(os.path.join(out, "diff_result.json"))
             cnt, lv = res.counts(), res.meta["pair_levels"]
             paired = sum(lv.values())
@@ -490,7 +557,9 @@ def cmd_diff(args):
             c2.fact("按形状配上、但差别太大而拆成“删除 + 新增”的: %d 对" % res.meta.get("split_pairs", 0))
             c2.fact(_l3_table(res.meta.get("l3_stats") or []))
             c2.fact("只统计数量、不比较的对象: %s" % json.dumps(res.meta["count_only"], sort_keys=True))
-            c2.fact("配对用时 %s 秒；配对加比较共 %s 秒" % (f(res.meta["seconds"]["match"], 4), f(time.time() - t1, 4)))
+            c2.fact("比较结果取自缓存，没有重新计算" if from_cache else
+                    "配对用时 %s 秒；配对加比较共 %s 秒；计算进程 %s 个" % (
+                        f(res.meta["seconds"]["match"], 4), f(time.time() - t1, 4), res.meta.get("workers", 1)))
             c3.set("PASS", "  ".join("%s %d" % (R.STATUS_ZH[s], cnt[s]) for s in R.STATUSES))
             c3.fact("待复核 %d；仅属性变化 %d；需要采样计算的 %d 对" % (cnt["NEEDS_REVIEW"], cnt["ATTR_ONLY"], res.meta["sampled_pairs"]))
             flags = {}
@@ -524,9 +593,14 @@ def cmd_diff(args):
                 for it in review])
         if res is not None and not args.no_export:
             _export(args, cfg, rep, res, snaps, out)
-        if not args.keep:
+        if res is not None:
+            _write_reports(args, cfg, rep, res, out)
+        if cache is None and not args.keep:
             for p in snaps:
                 os.remove(p)
+        if cache is not None:
+            n = cache_mod.trim(cache.root, float(cfg["cache"].get("max_gb", 20)) * 2.0 ** 30, snaps)
+            c1.fact("缓存目录 %s%s" % (cache.root, "；清理了 %d 个旧缓存文件" % n if n else ""))
     paths = rep.write(out, "diff_report")
     say("")
     for line in rep.header_lines():
@@ -537,7 +611,30 @@ def cmd_diff(args):
     return 0
 
 
+def cmd_diag(args):
+    """单个对象的诊断：读上一次比较的结果和快照缓存，生成一小段可以贴回来的文字。"""
+    from amd import config
+    from amd.app import diag
+    run_dir = os.path.abspath(args.run_dir)
+    cfg = config.load(args.config) if args.config else config.from_dict()
+    rep = textreport.Report("AMD-DIAG", "amd %s" % VERSION, GIT_COMMIT, BUILD_TIME, config.config_hash(cfg))
+    rep.header("对象: %s" % args.node)
+    try:
+        lines, err = diag.run(run_dir, args.node, cfg)
+    except Exception as e:
+        lines, err = None, "%s: %s" % (type(e).__name__, e)
+    rep.add("诊断", lines if lines else [err])
+    paths = rep.write(run_dir, "diag_report")
+    for line in (lines or [err]):
+        say(line)
+    say("")
+    say("报告: %s" % paths[0])
+    return 0 if lines else 2
+
+
 def main(argv=None):
+    import multiprocessing
+    multiprocessing.freeze_support()          # 打包成 exe 后，并行计算的子进程从这里进入
     argv = list(sys.argv[1:] if argv is None else argv)
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
@@ -557,6 +654,10 @@ def main(argv=None):
     ec.add_argument("--product-version", default=bootstrap.DEFAULT_PRODUCT_VERSION)
     ec.add_argument("--keep", action="store_true", help="保留两份快照文件")
     ec.add_argument("--fake-module", default="", help=argparse.SUPPRESS)
+    dg = sub.add_parser("diag", help="上一次比较里某一个对象的详细诊断")
+    dg.add_argument("--run-dir", required=True, help="上一次比较的输出目录")
+    dg.add_argument("--node", required=True, help="对象的名称路径（可以只给其中一段，只要能唯一确定）")
+    dg.add_argument("--config", default="")
     df = sub.add_parser("diff", help="比较两个版本的 .wire")
     df.add_argument("--old", required=True)
     df.add_argument("--new", required=True)
@@ -572,8 +673,12 @@ def main(argv=None):
     df.add_argument("--product-key", default=bootstrap.DEFAULT_PRODUCT_KEY)
     df.add_argument("--product-version", default=bootstrap.DEFAULT_PRODUCT_VERSION)
     df.add_argument("--keep", action="store_true", help="保留两份快照文件")
+    df.add_argument("--no-cache", action="store_true", help="不使用缓存，两个文件都重新读取")
+    df.add_argument("--cache-dir", default="", help="缓存目录，默认按配置")
     df.add_argument("--fake-module", default="", help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
+    if args.cmd == "diag":
+        return cmd_diag(args)
     return cmd_diff(args) if args.cmd == "diff" else cmd_extract_check(args)
 
 

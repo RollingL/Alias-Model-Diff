@@ -203,7 +203,7 @@ def test_diff_command(tmp_path):
     if bootstrap.needs_ascii_copy(out):
         pytest.skip("测试临时目录本身不是纯英文路径")
     env = dict(os.environ, PYTHONPATH=os.path.join(os.path.dirname(os.path.dirname(HERE)), "src"), PYTHONUTF8="1")
-    r = subprocess.run([sys.executable, "-m", "amd.app.cli", "diff", "--old", old, "--new", new, "--out", out, "--no-export",
+    r = subprocess.run([sys.executable, "-m", "amd.app.cli", "diff", "--old", old, "--new", new, "--out", out, "--no-export", "--no-cache",
                         "--fake-module", FAKE, "--product-version", FAKE_VERSION],
                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, timeout=300)
     assert r.returncode == 0, r.stdout.decode("utf-8", "replace")
@@ -226,7 +226,7 @@ def test_diff_command_exports_and_verifies(tmp_path):
 
     def run(a, b, *extra):
         r = subprocess.run([sys.executable, "-m", "amd.app.cli", "diff", "--old", a, "--new", b, "--out", out,
-                            "--fake-module", FAKE, "--product-version", FAKE_VERSION] + list(extra),
+                            "--cache-dir", str(tmp_path / "cache"), "--fake-module", FAKE, "--product-version", FAKE_VERSION] + list(extra),
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, timeout=300)
         assert r.returncode == 0, r.stdout.decode("utf-8", "replace")
         with open(os.path.join(out, "diff_report_part1.txt"), "rb") as f:
@@ -245,6 +245,20 @@ def test_diff_command_exports_and_verifies(tmp_path):
     assert len([x for t in doc["top"] for x in leaves(t)]) == 3
     with open(new, "rb") as f:
         assert f.read() == before                        # 原文件一个字节都没动
+    assert "D07 PASS" in rep and "取自缓存" not in rep
+    with open(os.path.join(out, "diff_report.html"), "r", encoding="utf-8") as f:
+        page = f.read()
+    assert "http://" not in page and "https://" not in page and "<link" not in page and " src=" not in page    # 完全离线
+    with open(os.path.join(out, "diff_report.csv"), "r", encoding="utf-8-sig") as f:
+        lines = f.read().splitlines()
+    assert lines[0].startswith("类别,") and sum(1 for x in lines if x.startswith("新增,")) == 3
+    rep = run(new, old)                                  # 同样的两个文件再来一次：读取和比较都走缓存，结论相同
+    assert rep.count("取自缓存，没有重新读取") == 2 and "比较结果取自缓存" in rep and "D05 PASS" in rep and "新增 3" in rep, rep
+    r = subprocess.run([sys.executable, "-m", "amd.app.cli", "diag", "--run-dir", out, "--node", "srf_22"],
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, timeout=120)
+    text = r.stdout.decode("utf-8", "replace")
+    assert r.returncode == 0 and "结论: 新增" in text and "U 节点" in text and len(text.splitlines()) <= 64, text
+    assert os.path.isfile(os.path.join(out, "diag_report_part1.txt"))
     rep = run(old, new, "--deleted-wire")                # 23 → 20：没有可导出的差异，但可以导出被删掉的 3 个
     assert "D04 SKIP" in rep and "D06 PASS" in rep and "已删除对象 3 个" in rep and "自检通过" in rep, rep
     assert os.path.isfile(os.path.join(out, "old_Deleted.wire"))

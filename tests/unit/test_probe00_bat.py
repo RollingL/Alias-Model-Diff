@@ -10,7 +10,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 BAT = os.path.join(ROOT, "probes", "probe_00_env.bat")
 
 
-@pytest.mark.parametrize("name", ["probe_00_env.bat", "run_probe.bat", "run_probe2.bat", "run_extract_check.bat", "run_diff.bat"])
+@pytest.mark.parametrize("name", ["probe_00_env.bat", "run_probe.bat", "run_probe2.bat", "run_extract_check.bat", "run_diff.bat", "run_diag.bat"])
 def test_bat_is_ascii_and_harmless(name):
     with open(os.path.join(ROOT, "probes", name), "rb") as f:
         raw = f.read()
