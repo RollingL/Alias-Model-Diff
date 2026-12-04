@@ -145,6 +145,8 @@ jobs:
           if errorlevel 1 exit /b 1
           findstr /c:"%SHORT%" "%RUNNER_TEMP%\amd_ec\extract_check_report_part1.txt"
           if errorlevel 1 exit /b 1
+          dist\amd\amd.exe pool-check
+          if errorlevel 1 exit /b 1
           python tests\fakes\fake_alias_api_om.py smoke_demo2.wire 23
           if errorlevel 1 exit /b 1
           dist\amd\amd.exe diff --old smoke_demo2.wire --new smoke_demo.wire --out "%RUNNER_TEMP%\amd_df" --deleted-wire --fake-module tests\fakes\fake_alias_api_om.py --product-version 2027.1.0.F
@@ -153,6 +155,10 @@ jobs:
           findstr /b /c:"D03 PASS" "%RUNNER_TEMP%\amd_df\diff_report_part1.txt"
           if errorlevel 1 exit /b 1
           findstr /b /c:"D05 PASS" "%RUNNER_TEMP%\amd_df\diff_report_part1.txt"
+          if errorlevel 1 exit /b 1
+          findstr /b /c:"D07 PASS" "%RUNNER_TEMP%\amd_df\diff_report_part1.txt"
+          if errorlevel 1 exit /b 1
+          dist\amd\amd.exe diag --run-dir "%RUNNER_TEMP%\amd_df" --node srf_22
 
 
       - name: 整理要拷到部署机的文件夹

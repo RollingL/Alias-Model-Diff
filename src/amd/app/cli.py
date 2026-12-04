@@ -654,6 +654,7 @@ def main(argv=None):
     ec.add_argument("--product-version", default=bootstrap.DEFAULT_PRODUCT_VERSION)
     ec.add_argument("--keep", action="store_true", help="保留两份快照文件")
     ec.add_argument("--fake-module", default="", help=argparse.SUPPRESS)
+    sub.add_parser("pool-check", help=argparse.SUPPRESS)
     dg = sub.add_parser("diag", help="上一次比较里某一个对象的详细诊断")
     dg.add_argument("--run-dir", required=True, help="上一次比较的输出目录")
     dg.add_argument("--node", required=True, help="对象的名称路径（可以只给其中一段，只要能唯一确定）")
@@ -679,6 +680,11 @@ def main(argv=None):
     args = ap.parse_args(argv)
     if args.cmd == "diag":
         return cmd_diag(args)
+    if args.cmd == "pool-check":
+        from amd.diff import run as diff_run
+        ok = diff_run.pool_check()
+        say("POOL OK" if ok else "POOL FAIL")
+        return 0 if ok else 1
     return cmd_diff(args) if args.cmd == "diff" else cmd_extract_check(args)
 
 

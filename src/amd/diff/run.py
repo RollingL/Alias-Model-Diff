@@ -119,6 +119,18 @@ def _worker_run(chunk):
     return out, dict(nurbs.STATS)
 
 
+def _square(x):
+    import numpy
+    return int(numpy.int64(x) ** 2)
+
+
+def pool_check(workers=2):
+    """另起几个进程算一道小题，确认打包后的程序也能并行。"""
+    import multiprocessing
+    with multiprocessing.get_context("spawn").Pool(workers) as p:
+        return p.map(_square, range(8)) == [i * i for i in range(8)]
+
+
 def worker_count(cfg):
     """同时计算的进程数。配置里写 auto 时：CPU 核数减 1，最多 8 个。"""
     import os
