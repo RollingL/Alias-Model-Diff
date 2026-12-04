@@ -30,9 +30,12 @@ SHELL_TOL = 0.01              # 壳、平面整体网格化的弦高容差（毫
 
 class Options(object):
     def __init__(self, trim_mask=True, trim_mesh=True, subdiv_limit=True, trim_grids=TRIM_GRIDS, shell_mesh=True,
-                 shell_tol=SHELL_TOL):
+                 shell_tol=SHELL_TOL, shard=None):
         self.trim_mask, self.trim_mesh, self.subdiv_limit, self.trim_grids = trim_mask, trim_mesh, subdiv_limit, trim_grids
         self.shell_mesh, self.shell_tol = shell_mesh, shell_tol
+        # shard = (k, n)：几个进程同时读同一个文件时，本进程是第 k 份（共 n 份）。每个进程都把整棵树走一遍，
+        # 但只读“轮到自己”的那些几何对象（第 i 个几何对象归第 i % n 份）；组、曲线、相机等不费时的节点都归第 0 份。
+        self.shard = shard
 
 
 def _ename(x):
@@ -299,13 +302,24 @@ def extract(A, writer, options=None, progress=None):
     T = stats["timing"]
     clock = time.perf_counter
     records, pending, shells = [], [], []
+    shard_k, shard_n = opt.shard if opt.shard else (0, 1)
+    index = geo = 0
 
     def note(rec, text):
         stats["notes"].setdefault(rec.key_str, []).append(text)
 
     for node, key, names, kind, tn, geom in walk(A):
-        rec = NodeRecord(key=key, names=names, kind=kind, type_name=tn)
+        index += 1
         stats["kinds"][kind] = stats["kinds"].get(kind, 0) + 1
+        if kind in ("surface", "subdiv", "shell", "face"):
+            mine = geo % shard_n == shard_k
+            geo += 1
+        else:
+            mine = shard_k == 0
+        if not mine:
+            continue
+        rec = NodeRecord(key=key, names=names, kind=kind, type_name=tn)
+        rec._nid = index
         try:
             rec.local_matrix = _matrix(node, "local")
             rec.global_matrix = _matrix(node, "global")
@@ -387,9 +401,10 @@ def extract(A, writer, options=None, progress=None):
     T["derive"] = clock() - t1
     t1 = clock()
     for rec in records:
-        writer.add(rec)
+        writer.add(rec, rec._nid)
     T["write"] = clock() - t1
-    stats["nodes"] = len(records)
+    stats["nodes"] = index
+    stats["written"] = len(records)
     stats["seconds"] = time.time() - t0
     writer.set_meta("extractor_version", EXTRACTOR_VERSION)
     writer.set_meta("stats", stats)

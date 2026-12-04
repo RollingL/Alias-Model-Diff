@@ -60,17 +60,27 @@ def run_extract(args):
     work = args.work_dir or os.path.dirname(os.path.abspath(args.out))
     path, copied = bootstrap.safe_input_path(args.wire, work, "input_%d.wire" % os.getpid())
     try:
+        shard = None
+        if args.shard:
+            k, n = (int(x) for x in args.shard.split("/"))
+            if not 0 <= k < n:
+                raise bootstrap.AliasError("--shard 应该是 k/n，且 0 <= k < n")
+            shard = (k, n)
+            if os.environ.get("AMD_TEST_FAIL_SHARD") == str(k):          # 测试用：模拟 Alias 拒绝这个进程
+                raise bootstrap.AliasError("initialize_universe 返回 31（测试模拟）")
         A = bootstrap.start(args.alias_dir, args.product_key, args.product_version, args.fake_module)
-        _emit(event="progress", stage="open", done=0, total=0)
+        t_init = time.time() - t0
+        _emit(event="progress", stage="open", done=0, total=0)          # 到这里 Alias 已经初始化成功，上级可以启动下一个进程
         bootstrap.open_wire(A, path)
         t_open = time.time() - t0
         meta = {"source": os.path.basename(args.wire), "source_sha256": file_sha256(args.wire),
                 "source_bytes": os.path.getsize(args.wire), "unit": "mm"}
         tmp = args.out + ".part"
         with store.SnapshotWriter(tmp, meta) as w:
-            stats = extract.extract(A, w, extract.Options(trim_mesh=not args.no_mesh, subdiv_limit=not args.no_limit),
+            stats = extract.extract(A, w, extract.Options(trim_mesh=not args.no_mesh, subdiv_limit=not args.no_limit, shard=shard),
                                     lambda done, total, stage: _emit(event="progress", stage=stage, done=done, total=total))
             stats["open_seconds"] = t_open
+            stats["init_seconds"] = t_init
             w.set_meta("stats", stats)
         os.replace(tmp, args.out)
     finally:
@@ -141,6 +151,7 @@ def main(argv=None):
     ex.add_argument("--product-version", default=bootstrap.DEFAULT_PRODUCT_VERSION)
     ex.add_argument("--no-mesh", action="store_true", help="不做网格面积兜底")
     ex.add_argument("--no-limit", action="store_true", help="不读细分曲面的极限曲面")
+    ex.add_argument("--shard", default="", help="k/n：几个进程同时读同一个文件时，本进程读第 k 份（共 n 份）")
     ex.add_argument("--fake-module", default="", help=argparse.SUPPRESS)
     xp = sub.add_parser("export", help="按导出计划剪枝并另存")
     xp.add_argument("--wire", required=True)

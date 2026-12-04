@@ -92,10 +92,11 @@ class SnapshotWriter(object):
                 self.db.execute("INSERT INTO trim_masks VALUES (?,?,?,?,?,?,?)", (
                     nid, idx, m.grid, bytes(m.mask), _f(m.boundary), m.mesh_area, m.mesh_tris))
 
-    def add(self, n):
+    def add(self, n, nid=None):
+        """nid：节点在整棵树里的序号（从 1 开始）。分片读取时由调用方给出，这样几份快照可以直接拼起来。"""
         n.validate()
         self.count += 1
-        nid = self.count
+        nid = self.count if nid is None else int(nid)
         self.db.execute("INSERT INTO nodes VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (
             nid, n.key_str, json.dumps(list(n.names), ensure_ascii=False), n.kind, n.type_name,
             _f(n.local_matrix), _f(n.global_matrix), n.layer, n.layer_number, n.shader,
@@ -134,6 +135,30 @@ def write_snapshot(path, snapshot):
         for n in snapshot.nodes:
             w.add(n)
     return path
+
+
+_TABLES = ("nodes", "surfaces", "trim_curves", "trim_masks", "subdivs", "node_meshes")
+
+
+def merge_shards(paths, out, meta=None):
+    """把同一个文件分片读出来的几份快照拼成一份。各片里的节点序号本来就是整棵树里的序号，互不重复，
+    所以直接整表拷贝即可（由 SQLite 完成，很快）。返回节点总数。"""
+    w = SnapshotWriter(out, meta)
+    w.db.commit()
+    for k, p in enumerate(paths):
+        w.db.execute("ATTACH DATABASE ? AS s%d" % k, (p,))
+        for t in _TABLES:
+            w.db.execute("INSERT INTO %s SELECT * FROM s%d.%s" % (t, k, t))
+        w.db.commit()
+        w.db.execute("DETACH DATABASE s%d" % k)
+    n, top = w.db.execute("SELECT COUNT(*), MAX(id) FROM nodes").fetchone()
+    if n != (top or 0):
+        w.db.close()
+        os.remove(out)
+        raise ValueError("分片快照拼起来不完整：共 %d 个节点，最大序号 %s" % (n, top))
+    w.count = n
+    w.close()
+    return n
 
 
 def _open(path):

@@ -47,13 +47,15 @@ def _self_cmd():
     return [sys.executable, "-m", "amd.app.cli"]
 
 
-def run_worker(args, on_event=None, timeout=None):
+def run_worker(args, on_event=None, timeout=None, on_start=None):
     """启动提取工作进程，返回 (退出码, 最后一条 done/error 事件, 输出末尾几行)。"""
     env = dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
     if not getattr(sys, "frozen", False):
         src = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
         env["PYTHONPATH"] = src + os.pathsep + env.get("PYTHONPATH", "")
     p = subprocess.Popen(_self_cmd() + ["worker"] + args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
+    if on_start:
+        on_start(p)
     last, tail = None, []
     t0 = time.time()
     for raw in p.stdout:
@@ -278,21 +280,105 @@ def cmd_extract_check(args):
     return 0
 
 
-def _extract_pair(args, out, check, cache=None, quantum=1e-6):
-    """依次提取旧、新两个文件。返回 (快照路径列表, 统计列表, 快照键列表)；失败时返回 (None, None, None) 并把原因写进 check。
-    cache 是 CacheDir：命中时直接用缓存里的快照；没命中时把新提取的快照放进缓存。不给 cache 时快照放在输出目录。"""
+def cmd_parallel_check(args):
+    """部署机小测试：Alias 允不允许几个进程错开启动后同时读同一个文件？快多少？结果是否和单进程完全相同？
+    只读文件，不修改、不另存。报告里只有数字。"""
+    from amd.app import extracting
+    out = os.path.abspath(args.out)
+    os.makedirs(out, exist_ok=True)
+    if bootstrap.needs_ascii_copy(out):
+        say("输出目录不能含中文或空格：%s" % out)
+        return 2
+    if not os.path.isfile(args.wire):
+        say("找不到文件：%s" % args.wire)
+        return 2
+    f = textreport.fmt
+    rep = textreport.Report("AMD-PARALLEL", "amd %s" % VERSION, GIT_COMMIT, BUILD_TIME)
+    rep.header("文件 %s MB | CPU %s 线程 | Python %d.%d.%d" % ((f(os.path.getsize(args.wire) / 2.0 ** 20, 4), os.cpu_count()) + sys.version_info[:3]))
+    base = ["extract", "--alias-dir", args.alias_dir, "--product-key", args.product_key, "--product-version", args.product_version]
+    if args.fake_module:
+        base += ["--fake-module", args.fake_module]
+    counts = [int(x) for x in args.workers.split(",") if x.strip()]
+    tmp = os.path.join(out, "parallel_tmp")
+    ref, ref_secs, snaps = None, None, []
+    state = {"t": 0.0}
+
+    def on_event(job, k, ev):
+        if time.time() - state["t"] > 3:
+            state["t"] = time.time()
+            say("      [%d] %s %s" % (k + 1, ev.get("stage"), ev.get("done")))
+    for i, n in enumerate([1] + counts):
+        c = rep.check("P%02d" % (i + 1), "单进程读取（基准）" if n == 1 else "%d 个进程同时读取" % n)
+        if n > 1 and ref is None:
+            c.set("SKIP", "基准没有成功")
+            continue
+        say("[%d/%d] %s ..." % (i + 1, len(counts) + 1, c.title))
+        snap = os.path.join(out, "parallel_%d.amdsnap" % n)
+        job = extracting.Job("", args.wire, snap, n)
+        t0 = time.time()
+        ok = extracting.extract_files(run_worker, base, [job], tmp, on_event, say)
+        secs = time.time() - t0
+        if not ok:
+            c.set("FAIL", "读取失败（退出码 %s）" % job.rc)
+            c.detail(job.error)
+            c.detail(job.tail)
+            c.detail(job.parallel_error)
+            continue
+        snaps.append(snap)
+        st = job.stats
+        timing = json.dumps({k: round(v, 1) for k, v in (st.get("timing") or {}).items()}, sort_keys=True)
+        if n == 1:
+            ref, ref_secs = snap, secs
+            c.set("PASS" if st["errors"] == 0 else "WARN", "节点 %d 个，读取出错 %d 处，用时 %s 秒，内存峰值 %s MB" % (
+                st["nodes"], st["errors"], f(secs, 4), f(st.get("peak_memory_mb", 0.0), 5)))
+            c.fact("初始化 %s 秒；打开文件完成于 %s 秒；各阶段用时（秒） %s" % (f(st.get("init_seconds", 0.0), 3), f(st["open_seconds"], 4), timing))
+            continue
+        if job.mode != "parallel":
+            c.set("FAIL", "Alias 拒绝了同时读取，已自动改为单进程（用时 %s 秒）" % f(secs, 4))
+            c.detail(job.parallel_error)
+            break
+        na, nb, diff, first = _same(ref, snap)
+        same = diff == 0 and na == nb
+        c.set("PASS" if same else "FAIL", "用时 %s 秒（单进程 %s 秒，快 %s 倍）；和单进程的结果%s" % (
+            f(secs, 4), f(ref_secs, 4), f(ref_secs / max(secs, 1e-9), 3), "完全相同" if same else "不同：%d 个节点" % diff))
+        if first:
+            c.detail(first)
+        c.fact("内存峰值（各进程相加） %s MB；拼接 %s 秒；读取出错 %d 处" % (f(st.get("peak_memory_mb", 0.0), 5), f(st.get("merge_seconds", 0.0), 3), st["errors"]))
+        c.fact("各进程 [初始化完成, 打开完成, 总用时（秒）, 写出节点数]: %s" % json.dumps(st.get("shards")))
+        c.fact("各阶段用时（秒，各进程相加） %s" % timing)
+    for p in snaps:
+        if not args.keep and os.path.exists(p):
+            os.remove(p)
+    try:
+        os.rmdir(tmp)
+    except OSError:
+        pass
+    paths = rep.write(out, "parallel_check_report")
+    say("")
+    with open(paths[0], "r", encoding="utf-8") as fh:
+        say(fh.read())
+    say("报告: %s" % paths[0])
+    say("请用记事本打开它，全选复制，贴回开发会话。")
+    return 0
+
+
+def _extract_pair(args, out, check, cache=None, quantum=1e-6, cfg=None):
+    """提取旧、新两个文件。返回 (快照路径列表, 统计列表, 快照键列表)；失败时返回 (None, None, None) 并把原因写进 check。
+    cache 是 CacheDir：命中时直接用缓存里的快照；没命中时把新提取的快照放进缓存。不给 cache 时快照放在输出目录。
+    没命中缓存的文件用几个进程同时读（amd.app.extracting）；Alias 不允许时自动改为一个接一个地读。"""
     from amd.alias_io import extract as extract_mod
+    from amd.app import extracting
     from amd.cache import cache as cache_mod
     from amd.model import store
     base = ["extract", "--alias-dir", args.alias_dir, "--product-key", args.product_key,
             "--product-version", args.product_version]
     if args.fake_module:
         base += ["--fake-module", args.fake_module]
-    jobs = [("旧", args.old, os.path.join(out, "old.amdsnap")), ("新", args.new, os.path.join(out, "new.amdsnap"))]
+    files = [("旧", args.old, os.path.join(out, "old.amdsnap")), ("新", args.new, os.path.join(out, "new.amdsnap"))]
     state = {"t": 0.0}
-    snaps, stats, keys = [], [], []
-    for k, (tag, wire, snap) in enumerate(jobs):          # 一个一个来：Alias 不允许两个进程同时初始化（第二个报错 31）
-        key, commit_tmp = None, None
+    slots, jobs, commits = [None, None], [], {}
+    for k, (tag, wire, snap) in enumerate(files):
+        key = None
         if cache is not None:
             say("      [%s] 计算文件校验码 ..." % tag)
             sha = cache_mod.file_sha256(wire)
@@ -305,40 +391,65 @@ def _extract_pair(args, out, check, cache=None, quantum=1e-6):
                     st["nodes"], st["errors"]              # 缓存里的快照必须带完整统计，否则当作没命中
                     st.update(cached=True, total_seconds=0.0, peak_memory_mb=0.0)
                     say("      [%s] 这个文件以前读取过，直接用缓存" % tag)
-                    snaps.append(hit), stats.append(st), keys.append(key)
+                    slots[k] = (hit, st, key)
                     continue
                 except Exception:
                     pass
-            commit_tmp = cache.prepare(final)
-            snap = commit_tmp
+            if final in commits:                           # 旧、新是同一个文件（内容相同）：读一次就够
+                slots[k] = ("same", None, key)
+                continue
+            commits[final] = True
+            snap = cache.prepare(final)
+        j = extracting.Job(tag, wire, snap)
+        j.slot, j.key = k, key
+        jobs.append(j)
+    perf = (cfg or {}).get("performance", {})
+    setting = getattr(args, "extract_workers", "") or perf.get("extract_workers", "auto")
+    counts = extracting.plan_workers([os.path.getsize(j.wire) / 2.0 ** 20 for j in jobs], setting, float(perf.get("max_memory_gb", 45)))
+    for j, n in zip(jobs, counts):
+        j.workers = n
 
-        def on_event(ev, tag=tag):
-            if time.time() - state["t"] > 2:
-                state["t"] = time.time()
-                say("      [%s] %s %s" % (tag, ev.get("stage"), ev.get("done")))
-        tmp = os.path.join(out, "extract_tmp_%d" % k)
-        os.makedirs(tmp, exist_ok=True)
-        rc, last, tail = run_worker(base + ["--work-dir", tmp, "--wire", wire, "--out", snap], on_event)
-        try:
-            os.rmdir(tmp)
-        except OSError:
-            pass
-        if rc != 0 or not last or last.get("event") != "done":
-            check.set("FAIL", "%s文件提取失败（退出码 %s）" % (tag, rc))
-            check.detail((last or {}).get("message") or "工作进程没有给出错误说明，可能是 Alias 库内部崩溃")
-            check.detail(tail)
-            for p in (snap, snap + ".part"):
+    def on_event(job, k, ev):
+        if time.time() - state["t"] > 2:
+            state["t"] = time.time()
+            say("      [%s%s] %s %s" % (job.tag, "-%d" % (k + 1) if job.workers > 1 else "", ev.get("stage"), ev.get("done")))
+    tmp = os.path.join(out, "extract_tmp")
+    ok = extracting.extract_files(run_worker, base, jobs, tmp, on_event, say)
+    try:
+        os.rmdir(tmp)
+    except OSError:
+        pass
+    if not ok:
+        bad = next(j for j in jobs if not j.ok)
+        check.set("FAIL", "%s文件提取失败（退出码 %s）" % (bad.tag, bad.rc))
+        check.detail(bad.error)
+        check.detail(bad.tail)
+        if bad.parallel_error:
+            check.detail("之前同时读取也失败过: %s" % bad.parallel_error)
+        for j in jobs:
+            for p in (j.out, j.out + ".part"):
                 if os.path.exists(p):
                     os.remove(p)
-            if cache is None:
-                for p in snaps:
-                    if os.path.exists(p):
-                        os.remove(p)
-            return None, None, None
-        if commit_tmp:
-            snap = cache.commit(commit_tmp)
-        snaps.append(snap), stats.append(last["stats"]), keys.append(key)
-    return snaps, stats, keys
+        return None, None, None
+    for j in jobs:
+        snap = cache.commit(j.out) if cache is not None else j.out
+        j.stats["mode"], j.stats["parallel_error"] = j.mode, j.parallel_error
+        slots[j.slot] = (snap, j.stats, j.key)
+    for k in range(2):
+        if slots[k][0] == "same":
+            other = slots[1 - k]
+            slots[k] = (other[0], dict(other[1], cached=True, total_seconds=0.0, peak_memory_mb=0.0), slots[k][2])
+    return [s_[0] for s_ in slots], [s_[1] for s_ in slots], [s_[2] for s_ in slots]
+
+
+def _mode_text(s):
+    """这个文件是怎么读的。"""
+    mode, n = s.get("mode", ""), s.get("workers", 1)
+    if mode == "serial-fallback":
+        return "同时读取被拒绝，已改为单进程（原因: %s）" % (s.get("parallel_error") or "-")[:160]
+    if n > 1:
+        return "分成 %d 份同时读取（拼接 %s 秒）" % (n, textreport.fmt(s.get("merge_seconds", 0.0), 3))
+    return "单进程读取" + ("（与另一个文件同时进行）" if mode == "parallel" else "")
 
 
 def _histogram(values, tol):
@@ -517,12 +628,12 @@ def cmd_diff(args):
          f(cfg["tolerance"]["dist_mm"], 4)) + sys.version_info[:3]))
     c1, c2, c3 = rep.check("D01", "提取"), rep.check("D02", "配对"), rep.check("D03", "比较结论")
     t0 = time.time()
-    say("[1/3] 依次提取两个文件 ...")
+    say("[1/3] 读取两个文件 ...")
     from amd.cache import cache as cache_mod
     cache = None
     if cfg["cache"]["enabled"] and not args.no_cache:
         cache = cache_mod.CacheDir(args.cache_dir or cfg["cache"]["dir"])
-    snaps, stats, keys = _extract_pair(args, out, c1, cache, cfg["tolerance"]["fingerprint_quantum_mm"])
+    snaps, stats, keys = _extract_pair(args, out, c1, cache, cfg["tolerance"]["fingerprint_quantum_mm"], cfg)
     if snaps:
         t_extract = time.time() - t0
         c1.set("PASS" if all(s["errors"] == 0 for s in stats) else "WARN",
@@ -531,9 +642,11 @@ def cmd_diff(args):
         for tag, s in zip(("旧", "新"), stats):
             c1.fact("%s: 各类节点 %s；%s" % (tag, json.dumps(s["kinds"], sort_keys=True),
                                        "取自缓存，没有重新读取（下面是当初读取时的各阶段用时）" if s.get("cached") else
-                                       "用时 %s 秒；内存峰值 %s MB" % (f(s["total_seconds"], 4), f(s["peak_memory_mb"], 5))))
-            c1.fact("%s: 各阶段用时（秒） %s；壳和平面网格 %s" % (
-                tag, json.dumps({k: round(v, 1) for k, v in (s.get("timing") or {}).items()}, sort_keys=True),
+                                       "用时 %s 秒；内存峰值%s %s MB；%s" % (
+                                           f(s["total_seconds"], 4), "（各进程相加）" if s.get("workers", 1) > 1 else "",
+                                           f(s["peak_memory_mb"], 5), _mode_text(s))))
+            c1.fact("%s: 各阶段用时（秒%s） %s；壳和平面网格 %s" % (
+                tag, "，各进程相加" if s.get("workers", 1) > 1 else "", json.dumps({k: round(v, 1) for k, v in (s.get("timing") or {}).items()}, sort_keys=True),
                 json.dumps(s.get("shell_mesh") or {}, sort_keys=True)))
         say("[2/3] 配对并比较 ...")
         t1 = time.time()
@@ -573,11 +686,12 @@ def cmd_diff(args):
             c2.fact(_l3_table(res.meta.get("l3_stats") or []))
             c2.fact("只统计数量、不比较的对象: %s" % json.dumps(res.meta["count_only"], sort_keys=True))
             sec = res.meta.get("seconds") or {}
-            c2.fact("比较结果取自缓存，没有重新计算（当初计算时：配对 %s 秒，配对加比较共 %s 秒，计算进程 %s 个，读取两个文件共 %s 秒）" % (
-                f(sec.get("match", 0.0), 4), f(sec.get("total", 0.0), 4), res.meta.get("workers", 1),
+            c2.fact("比较结果取自缓存，没有重新计算（当初计算时：配对 %s 秒，快速判定 %s 秒，采样计算 %s 秒，配对加比较共 %s 秒，计算进程 %s 个，读取两个文件共 %s 秒）" % (
+                f(sec.get("match", 0.0), 4), f(sec.get("fast", 0.0), 4), f(sec.get("sampled", 0.0), 4), f(sec.get("total", 0.0), 4), res.meta.get("workers", 1),
                 f(sec.get("extract", 0.0), 4)) if from_cache else
-                    "配对用时 %s 秒；配对加比较共 %s 秒；计算进程 %s 个" % (
-                        f(res.meta["seconds"]["match"], 4), f(time.time() - t1, 4), res.meta.get("workers", 1)))
+                    "配对用时 %s 秒；快速判定 %s 秒；采样计算 %s 秒；配对加比较共 %s 秒；计算进程 %s 个" % (
+                        f(sec.get("match", 0.0), 4), f(sec.get("fast", 0.0), 4), f(sec.get("sampled", 0.0), 4),
+                        f(time.time() - t1, 4), res.meta.get("workers", 1)))
             c3.set("PASS", "  ".join("%s %d" % (R.STATUS_ZH[s], cnt[s]) for s in R.STATUSES))
             c3.fact("待复核 %d；仅属性变化 %d；需要采样计算的 %d 对" % (cnt["NEEDS_REVIEW"], cnt["ATTR_ONLY"], res.meta["sampled_pairs"]))
             flags = {}
@@ -721,6 +835,15 @@ def main(argv=None):
     ec.add_argument("--keep", action="store_true", help="保留两份快照文件")
     ec.add_argument("--fake-module", default="", help=argparse.SUPPRESS)
     sub.add_parser("pool-check", help=argparse.SUPPRESS)
+    pc = sub.add_parser("parallel-check", help="测试几个进程同时读同一个 .wire 是否可行、快多少（部署机用）")
+    pc.add_argument("--wire", required=True)
+    pc.add_argument("--out", required=True, help="输出目录（纯英文路径）")
+    pc.add_argument("--workers", default="2,4,8", help="要测试的进程数，逗号分隔")
+    pc.add_argument("--alias-dir", default="auto")
+    pc.add_argument("--product-key", default=bootstrap.DEFAULT_PRODUCT_KEY)
+    pc.add_argument("--product-version", default=bootstrap.DEFAULT_PRODUCT_VERSION)
+    pc.add_argument("--keep", action="store_true")
+    pc.add_argument("--fake-module", default="", help=argparse.SUPPRESS)
     dg = sub.add_parser("diag", help="上一次比较里某一个对象的详细诊断")
     dg.add_argument("--run-dir", required=True, help="上一次比较的输出目录")
     dg.add_argument("--node", required=True, help="对象的名称路径（可以只给其中一段，只要能唯一确定）")
@@ -754,6 +877,7 @@ def main(argv=None):
     df.add_argument("--product-version", default=bootstrap.DEFAULT_PRODUCT_VERSION)
     df.add_argument("--keep", action="store_true", help="保留两份快照文件")
     df.add_argument("--no-cache", action="store_true", help="不使用缓存，两个文件都重新读取")
+    df.add_argument("--extract-workers", default="", help="每个文件用几个进程同时读取，默认按配置（auto）")
     df.add_argument("--cache-dir", default="", help="缓存目录，默认按配置")
     df.add_argument("--fake-module", default="", help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
@@ -761,6 +885,8 @@ def main(argv=None):
         return cmd_diag(args)
     if args.cmd == "export":
         return cmd_export(args)
+    if args.cmd == "parallel-check":
+        return cmd_parallel_check(args)
     if args.cmd == "pool-check":
         from amd.diff import run as diff_run
         ok = diff_run.pool_check()

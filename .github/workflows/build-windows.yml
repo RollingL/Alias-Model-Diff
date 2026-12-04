@@ -148,9 +148,13 @@ jobs:
           if errorlevel 1 exit /b 1
           dist\amd\amd.exe pool-check
           if errorlevel 1 exit /b 1
+          dist\amd\amd.exe parallel-check --wire smoke_demo.wire --out "%RUNNER_TEMP%\amd_pc" --workers 2,4 --fake-module tests\fakes\fake_alias_api_om.py --product-version 2027.1.0.F
+          if errorlevel 1 exit /b 1
+          findstr /b /c:"P03 PASS" "%RUNNER_TEMP%\amd_pc\parallel_check_report_part1.txt"
+          if errorlevel 1 exit /b 1
           python tests\fakes\fake_alias_api_om.py smoke_demo2.wire 23
           if errorlevel 1 exit /b 1
-          dist\amd\amd.exe diff --old smoke_demo2.wire --new smoke_demo.wire --out "%RUNNER_TEMP%\amd_df" --deleted-wire --fake-module tests\fakes\fake_alias_api_om.py --product-version 2027.1.0.F
+          dist\amd\amd.exe diff --old smoke_demo2.wire --new smoke_demo.wire --out "%RUNNER_TEMP%\amd_df" --deleted-wire --extract-workers 3 --fake-module tests\fakes\fake_alias_api_om.py --product-version 2027.1.0.F
           if errorlevel 1 exit /b 1
           type "%RUNNER_TEMP%\amd_df\diff_report_part1.txt"
           findstr /b /c:"D03 PASS" "%RUNNER_TEMP%\amd_df\diff_report_part1.txt"
@@ -181,7 +185,7 @@ jobs:
           cp -r dist/amd "stage/$NAME/amd"
           cp -r dist/AliasModelDiff "stage/$NAME/AliasModelDiff"
           cp probes/start_gui.bat "stage/$NAME/"
-          cp probes/probe_00_env.bat probes/run_probe.bat probes/run_probe2.bat probes/run_extract_check.bat probes/run_diff.bat probes/run_diag.bat "stage/$NAME/"
+          cp probes/probe_00_env.bat probes/run_probe.bat probes/run_probe2.bat probes/run_extract_check.bat probes/run_diff.bat probes/run_diag.bat probes/run_parallel_check.bat "stage/$NAME/"
           mkdir -p "stage/$NAME/script_fallback"
           cp probes/amd_probe.py probes/amd_probe_buildinfo.py "stage/$NAME/script_fallback/"
           # 操作说明：文件名用英文（避免解压时中文文件名乱码），内容是带 BOM 的 UTF-8，记事本可以直接打开
@@ -228,3 +232,4 @@ jobs:
 # 2026-12-04：加入网页报告、缓存、诊断、并行比较（M5）后重新打包
 # 2026-12-04：加入图形界面（M6）后重新打包
 # 2026-12-04：界面固定用浅色显示（部署机深色模式下文字看不见）后重新打包
+# 2026-12-04：多进程同时读取（带自动退回）和 parallel-check 小测试

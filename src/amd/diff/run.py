@@ -181,6 +181,8 @@ def diff_nodes(old_nodes, new_nodes, cfg, load_old=None, load_new=None, progress
                 sampled_n += 1
                 pending.append((k, a.key, b.key) if pool is not None else (k, a, b))
         drafts.append(it)
+    t_fast = time.time() - t0 - t_match
+    t_s0 = time.time()
     done = 0
     if pool is not None and len(pending) >= PARALLEL_MIN:
         chunks = [pending[i:i + PARALLEL_CHUNK] for i in range(0, len(pending), PARALLEL_CHUNK)]
@@ -199,6 +201,7 @@ def diff_nodes(old_nodes, new_nodes, cfg, load_old=None, load_new=None, progress
             done += 1
             if progress and done % 50 == 0:
                 progress(done, len(pending))
+    t_sampled = time.time() - t_s0
     for k, p in enumerate(m.pairs):
         a, b, it = p.old, p.new, drafts[k]
         it.confidence = round(p.confidence, 6)
@@ -234,7 +237,7 @@ def diff_nodes(old_nodes, new_nodes, cfg, load_old=None, load_new=None, progress
                                "sampled_pairs": sampled_n, "count_only": other,
                                "split_pairs": len(split) // 2, "l3_stats": l3_stats,
                                "group_map": {".".join(map(str, k)): ".".join(map(str, v)) for k, v in sorted(m.parent_map.items())},
-                               "seconds": {"match": round(t_match, 3), "total": round(time.time() - t0, 3)}})
+                               "seconds": {"match": round(t_match, 3), "fast": round(t_fast, 3), "sampled": round(t_sampled, 3), "total": round(time.time() - t0, 3)}})
     return res.sort()
 
 

@@ -31,7 +31,7 @@ DEFAULTS = {
         "remove_empty_groups": True, "remove_empty_layers": False,
         "tag_diff_color": False, "tag_diff_layers": False, "export_deleted_wire": False,
     },
-    "performance": {"parallel_extract": "auto", "compute_workers": "auto", "max_memory_gb": 45},
+    "performance": {"parallel_extract": "auto", "extract_workers": "auto", "compute_workers": "auto", "max_memory_gb": 45},
     "textreport": {"max_lines": 0, "max_kb": 100, "coord_sig_digits": 6},
     "cache": {"enabled": True, "dir": "%LOCALAPPDATA%/AliasModelDiff/cache", "max_gb": 20},
 }
@@ -102,6 +102,7 @@ def validate(cfg):
     if len(set(kinds)) != len(kinds):
         raise ConfigError("objects.compare 和 objects.count_only 里不能有重复的类型")
     _num(cfg, "performance", "compute_workers", lo=1, allow_auto=True, integer=True)
+    _num(cfg, "performance", "extract_workers", lo=1, hi=64, allow_auto=True, integer=True)
     _num(cfg, "performance", "max_memory_gb", lo=1)
     _num(cfg, "textreport", "max_kb", lo=4, integer=True)
     _num(cfg, "textreport", "max_lines", lo=0, integer=True)
