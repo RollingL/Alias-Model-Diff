@@ -572,7 +572,10 @@ def cmd_diff(args):
             c2.fact("按形状配上、但差别太大而拆成“删除 + 新增”的: %d 对" % res.meta.get("split_pairs", 0))
             c2.fact(_l3_table(res.meta.get("l3_stats") or []))
             c2.fact("只统计数量、不比较的对象: %s" % json.dumps(res.meta["count_only"], sort_keys=True))
-            c2.fact("比较结果取自缓存，没有重新计算" if from_cache else
+            sec = res.meta.get("seconds") or {}
+            c2.fact("比较结果取自缓存，没有重新计算（当初计算时：配对 %s 秒，配对加比较共 %s 秒，计算进程 %s 个，读取两个文件共 %s 秒）" % (
+                f(sec.get("match", 0.0), 4), f(sec.get("total", 0.0), 4), res.meta.get("workers", 1),
+                f(sec.get("extract", 0.0), 4)) if from_cache else
                     "配对用时 %s 秒；配对加比较共 %s 秒；计算进程 %s 个" % (
                         f(res.meta["seconds"]["match"], 4), f(time.time() - t1, 4), res.meta.get("workers", 1)))
             c3.set("PASS", "  ".join("%s %d" % (R.STATUS_ZH[s], cnt[s]) for s in R.STATUSES))
