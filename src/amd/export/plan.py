@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from typing import Dict, List, Tuple
 
@@ -125,7 +126,7 @@ def build_plan(new_snapshot, result, export_cfg, defs=None, manual_keys=(), adju
         if not (under or ancestor):
             continue
         plan.keep[n.key] = n.path
-        if under and n.kind != "group":
+        if under and n.kind not in ("group", "other"):
             plan.leaves.append(n.key)
             plan.attrs[n.key] = [n.layer, n.shader]
             if n.fp_world:
@@ -138,39 +139,65 @@ def build_plan(new_snapshot, result, export_cfg, defs=None, manual_keys=(), adju
     return plan
 
 
-def verify_export(plan, exported_snapshot):
+def build_deleted_plan(old_snapshot, result):
+    """可选的 deleted.wire（第 8.3 节第 9 步）：在旧文件里只保留“删除”的对象。"""
+    by_key = old_snapshot.by_key()
+    leaves = sorted(it.old_key for it in result.items if it.status == R.DELETED and it.old_key in by_key)
+    plan = ExportPlan(roots=list(leaves), source=dict(old_snapshot.meta), options={"mode": "deleted", "granularity": "surface"})
+    wanted = set(leaves)
+    ancestors = set(k[:d] for k in leaves for d in range(1, len(k)))
+    for n in old_snapshot.nodes:
+        if n.key in wanted:
+            plan.keep[n.key] = n.path
+            plan.leaves.append(n.key)
+            plan.attrs[n.key] = [n.layer, n.shader]
+            if n.fp_world:
+                plan.fingerprints[n.key] = n.fp_world
+        elif n.key in ancestors:
+            plan.keep[n.key] = n.path
+    return plan
+
+
+_NUM = re.compile(r"#\d+")
+
+
+def verify_export(plan, exported_snapshot, notes=None):
     """导出后的自检（第 8.3 节第 8 步）：重新打开导出文件提取快照，与计划核对。返回问题列表，空表示通过。
 
-    导出后 NodeKey 会变（兄弟被删掉了），所以按名称路径加指纹来核对。
+    导出后 NodeKey 会变（兄弟被删掉了），所以按名称路径加指纹来核对。名称里的 #数字 是 Alias 的自动编号，
+    另存时可能变，所以核对时去掉它；编号变了的数量写进 notes（不算问题）。相机、灯光等“其它”节点不核对。
     """
+    base = lambda path: _NUM.sub("", path)
     problems = []
-    want = {}
+    want, want_exact = {}, {}
     for k in plan.leaves:
-        want.setdefault((plan.keep[k], plan.fingerprints.get(k)), []).append(k)
-    got = {}
+        want.setdefault((base(plan.keep[k]), plan.fingerprints.get(k)), []).append(k)
+        want_exact[plan.keep[k]] = want_exact.get(plan.keep[k], 0) + 1
+    got, got_attrs, got_exact = {}, {}, {}
     for n in exported_snapshot.nodes:
-        if n.kind != "group":
-            got.setdefault((n.path, n.fp_world), []).append(n.key)
+        if n.kind not in ("group", "other"):
+            sig = (base(n.path), n.fp_world)
+            got.setdefault(sig, []).append(n.key)
+            got_attrs.setdefault(sig, []).append([n.layer, n.shader])
+            got_exact[n.path] = got_exact.get(n.path, 0) + 1
     n_want, n_got = len(plan.leaves), sum(len(v) for v in got.values())
     if n_want != n_got:
         problems.append("保留的叶子数量不一致：计划 %d 个，导出文件里 %d 个" % (n_want, n_got))
+    got_paths = set(g[0] for g in got)
+    want_paths = set(w[0] for w in want)
     for sig, keys in sorted(want.items(), key=lambda kv: kv[0][0]):
         if len(got.get(sig, ())) < len(keys):
-            same_path = [g for g in got if g[0] == sig[0]]
-            why = "几何指纹变了（导出过程改动了几何）" if same_path else "导出文件里没有这个对象"
-            problems.append("%s: %s" % (sig[0], why))
-    got_attrs = {}
-    for n in exported_snapshot.nodes:
-        if n.kind != "group":
-            got_attrs.setdefault((n.path, n.fp_world), []).append([n.layer, n.shader])
-    for sig, keys in sorted(want.items(), key=lambda kv: kv[0][0]):
-        if len(got.get(sig, ())) >= len(keys):
+            why = "几何指纹变了（导出过程改动了几何）" if sig[0] in got_paths else "导出文件里没有这个对象"
+            problems.append("%s: %s" % (plan.keep[keys[0]], why))
+        elif len(got[sig]) == len(keys):
             a = sorted(map(repr, (plan.attrs.get(k) for k in keys)))
-            b = sorted(map(repr, got_attrs[sig]))[:len(a)]
-            if len(got[sig]) == len(keys) and a != b:
-                problems.append("%s: 图层或材质与原文件不一致" % sig[0])
-    for sig in sorted(got, key=lambda s: s[0]):
-        if sig not in want:
-            if not any(w[0] == sig[0] for w in want):
-                problems.append("%s: 导出文件里多出了计划之外的对象" % sig[0])
+            if a != sorted(map(repr, got_attrs[sig])):
+                problems.append("%s: 图层或材质与原文件不一致" % plan.keep[keys[0]])
+    for sig in sorted(got, key=lambda s_: s_[0]):
+        if sig not in want and sig[0] not in want_paths:
+            problems.append("%s: 导出文件里多出了计划之外的对象" % sig[0])
+    if notes is not None:
+        renamed = sum(max(0, c - got_exact.get(p_, 0)) for p_, c in want_exact.items())
+        if renamed:
+            notes.append("有 %d 个对象的名称自动编号在另存后变了（几何没变）" % renamed)
     return problems

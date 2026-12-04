@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """提取模块：用假的 alias_api_om 把一个演示场景提取成快照，核对换算后的数据。"""
+import json
 import math
 import os
 import subprocess
@@ -212,3 +213,38 @@ def test_diff_command(tmp_path):
     assert "新增 3" in rep and "删除 0" in rep and "不比较几何" not in rep
     assert os.path.isfile(os.path.join(out, "diff_result.json"))
     assert not [f for f in os.listdir(out) if f.endswith((".amdsnap", ".wire", ".part", ".tmp"))]
+
+
+def test_diff_command_exports_and_verifies(tmp_path):
+    old, new = str(tmp_path / "old.wire"), str(tmp_path / "new.wire")
+    assert subprocess.call([sys.executable, FAKE, old, "23"]) == 0
+    assert subprocess.call([sys.executable, FAKE, new, "20"]) == 0
+    out = str(tmp_path / "out")
+    if bootstrap.needs_ascii_copy(out):
+        pytest.skip("测试临时目录本身不是纯英文路径")
+    env = dict(os.environ, PYTHONPATH=os.path.join(os.path.dirname(os.path.dirname(HERE)), "src"), PYTHONUTF8="1")
+
+    def run(a, b, *extra):
+        r = subprocess.run([sys.executable, "-m", "amd.app.cli", "diff", "--old", a, "--new", b, "--out", out,
+                            "--fake-module", FAKE, "--product-version", FAKE_VERSION] + list(extra),
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, timeout=300)
+        assert r.returncode == 0, r.stdout.decode("utf-8", "replace")
+        with open(os.path.join(out, "diff_report_part1.txt"), "rb") as f:
+            return f.read().decode("utf-8")
+    with open(new, "rb") as f:
+        before = f.read()
+    rep = run(new, old, "--color")                       # 20 → 23：新增 3 个，导出文件里正好是这 3 个
+    assert "D04 PASS" in rep and "D05 PASS" in rep and "导出对象 3 个" in rep and "着色 3 个" in rep, rep
+    wire = os.path.join(out, "old_Diff.wire")
+    assert os.path.isfile(wire) and not os.path.exists(os.path.join(out, "export_tmp"))
+    with open(wire, "r", encoding="utf-8") as f:
+        doc = json.load(f)
+
+    def leaves(d):
+        return [d] if not d["children"] and d.get("surf") else [x for c in d["children"] for x in leaves(c)]
+    assert len([x for t in doc["top"] for x in leaves(t)]) == 3
+    with open(new, "rb") as f:
+        assert f.read() == before                        # 原文件一个字节都没动
+    rep = run(old, new, "--deleted-wire")                # 23 → 20：没有可导出的差异，但可以导出被删掉的 3 个
+    assert "D04 SKIP" in rep and "D06 PASS" in rep and "已删除对象 3 个" in rep and "自检通过" in rep, rep
+    assert os.path.isfile(os.path.join(out, "old_Deleted.wire"))

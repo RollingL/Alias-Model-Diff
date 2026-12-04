@@ -342,6 +342,101 @@ def _l3_table(stats):
     return "按形状配对：偏差占对象大小的比例（档位 %s 起）各有几对 | %s" % ("、".join("%g" % r for r in rb), "  ".join(rows))
 
 
+def _export(args, cfg, rep, res, snaps, out):
+    """导出差异文件并自检（D04、D05）；配置里打开了的话再导出“已删除对象”文件（D06）。"""
+    from amd.export import pipeline, plan as P
+    from amd.model import store
+    from amd.parts import parts as PT
+    f = textreport.fmt
+    c4, c5 = rep.check("D04", "导出差异文件"), rep.check("D05", "导出文件自检")
+    ex = dict(cfg["export"])
+    if args.mode:
+        ex["mode"] = args.mode
+    if args.granularity:
+        ex["granularity"] = args.granularity
+    if args.deleted_wire:
+        ex["export_deleted_wire"] = True
+    if args.color:
+        ex["tag_diff_color"] = True
+    base = ["--alias-dir", args.alias_dir, "--product-key", args.product_key, "--product-version", args.product_version]
+    if args.fake_module:
+        base += ["--fake-module", args.fake_module]
+    work = os.path.join(out, "export_tmp")
+    state = {"t": 0.0}
+
+    def on_event(ev):
+        if time.time() - state["t"] > 2:
+            state["t"] = time.time()
+            say("      %s %s" % (ev.get("stage"), ev.get("done")))
+
+    def one(check, check2, wire, plan, name, tag, what):
+        target = os.path.join(out, name)
+        if os.path.exists(target):
+            os.remove(target)
+        o = pipeline.run_plan(run_worker, base, wire, plan, target, work, on_event, tag)
+        if o.error and not o.stats:
+            (check.set("SKIP", o.error) if o.error == "没有需要导出的对象" else check.set("FAIL", o.error))
+            if check2 is not None:
+                check2.set("SKIP", "没有导出文件")
+            return
+        st = o.stats
+        check.set("PASS" if not st.get("delete_failed") else "WARN", "%s %d 个，文件 %s MB，用时 %s 秒" % (
+            what, len(plan.leaves), f(st["output_bytes"] / 2.0 ** 20, 4), f(st["total_seconds"], 4)))
+        check.fact("文件: %s" % target)
+        check.fact("原有节点 %d 个；保留 %d 个（含上级组）；另外不动的相机灯光等 %d 个；删除 %d 个（其中直接删除 %d 个）；断开构建历史 %d 个（失败 %d）" % (
+            st["nodes"], st["kept"], st["protected"], st["deleted_total"], st["deleted_top"], st["history_cut"], st["history_failed"]))
+        check.fact("打开 %s 秒；删除 %s 秒；另存 %s 秒；内存峰值 %s MB；着色 %d 个；挂图层 %d 个" % (
+            f(st["open_seconds"], 4), f(st["prune_seconds"], 4), f(st["store_seconds"], 4), f(st["peak_memory_mb"], 5),
+            st["colored"], st["layered"]))
+        tgt = check2 if check2 is not None else check
+        for n in o.notes:
+            tgt.fact("备注: %s" % n)
+        if o.error:
+            tgt.set("FAIL", o.error)
+        elif o.problems:
+            tgt.set("FAIL", "发现 %d 处不一致，导出文件不可信" % len(o.problems))
+            tgt.detail(o.problems[:20])
+        elif check2 is not None:
+            check2.set("PASS", "重新打开导出文件核对：%d 个对象的几何指纹、图层、材质都和原文件相同（用时 %s 秒）" % (
+                len(plan.leaves), f(o.seconds.get("check", 0.0), 4)))
+        else:
+            check.fact("自检通过：%d 个对象的几何指纹、图层、材质都和原文件相同" % len(plan.leaves))
+
+    say("[3/3] 导出差异文件 ...")
+    try:
+        new_snap = store.read_snapshot(snaps[1], with_geometry=False)
+        defs = None
+        parts_file = ex.get("parts_file") or ""
+        if parts_file and os.path.isfile(parts_file):
+            with open(parts_file, "r", encoding="utf-8") as fh:
+                defs = PT.PartDefs.from_json(fh.read())
+        plan = P.build_plan(new_snap, res, ex, defs)
+        tags = {}
+        for t in plan.tags.values():
+            tags[t] = tags.get(t, 0) + 1
+        stem = os.path.splitext(os.path.basename(args.new))[0]
+        one(c4, c5, args.new, plan, stem + "_Diff.wire", "diff", "导出对象")
+        c4.fact("导出模式 %s，粒度 %s；导出单位 %d 个；其中新增 %d、修改 %d、其它（待复核、法线翻转或随零件带出） %d" % (
+            ex["mode"], ex["granularity"], len(plan.roots), tags.get("ADDED", 0), tags.get("MODIFIED", 0),
+            len(plan.leaves) - sum(tags.values())))
+    except Exception as e:
+        c4.fail_with(e, "导出过程出错")
+        if c5.summary == "未运行":
+            c5.set("SKIP", "没有导出文件")
+    if ex.get("export_deleted_wire"):
+        c6 = rep.check("D06", "导出已删除对象文件")
+        try:
+            old_snap = store.read_snapshot(snaps[0], with_geometry=False)
+            stem = os.path.splitext(os.path.basename(args.old))[0]
+            one(c6, None, args.old, P.build_deleted_plan(old_snap, res), stem + "_Deleted.wire", "deleted", "已删除对象")
+        except Exception as e:
+            c6.fail_with(e, "导出过程出错")
+    try:
+        os.rmdir(work)
+    except OSError:
+        pass
+
+
 def cmd_diff(args):
     from amd import config
     from amd.diff import result as R
@@ -427,6 +522,8 @@ def cmd_diff(args):
                 "%s | %s | 最大偏差 %s mm | %s" % (it.new_path or it.old_path, R.STATUS_ZH[it.status],
                                                f(it.max_dev if it.max_dev is not None else float("nan"), 5), it.note or "-")
                 for it in review])
+        if res is not None and not args.no_export:
+            _export(args, cfg, rep, res, snaps, out)
         if not args.keep:
             for p in snaps:
                 os.remove(p)
@@ -466,7 +563,11 @@ def main(argv=None):
     df.add_argument("--out", required=True, help="输出目录（纯英文路径）")
     df.add_argument("--tol", default="", help="距离容差（毫米），默认 0.01")
     df.add_argument("--config", default="")
-    df.add_argument("--no-export", action="store_true", help="只比较，不导出（目前只支持这种方式）")
+    df.add_argument("--no-export", action="store_true", help="只比较，不导出")
+    df.add_argument("--mode", default="", choices=["", "all", "added", "modified"], help="导出模式，默认按配置（all）")
+    df.add_argument("--granularity", default="", choices=["", "surface", "part"], help="导出粒度，默认按配置（surface）")
+    df.add_argument("--deleted-wire", action="store_true", help="另外导出一个只含“已删除对象”的文件（取自旧文件）")
+    df.add_argument("--color", action="store_true", help="给新增（绿）和修改（橙）的对象设置诊断色，仅 Alias 的 Multi Color 可见")
     df.add_argument("--alias-dir", default="auto")
     df.add_argument("--product-key", default=bootstrap.DEFAULT_PRODUCT_KEY)
     df.add_argument("--product-version", default=bootstrap.DEFAULT_PRODUCT_VERSION)

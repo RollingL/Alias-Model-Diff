@@ -38,6 +38,7 @@ class AlObjectType(enum.Enum):
     FaceNodeType = 4
     CurveNodeType = 5
     MeshNodeType = 6
+    CameraEyeType = 7          # 占位：代表任何“其它”类型，成员名是编的
     SurfaceType = 20
     ShellType = 21
     SubdivType = 120
@@ -155,7 +156,7 @@ def _wrap(d):
     if d is None:
         return None
     cls = {"group": AlGroupNode, "surface": AlSurfaceNode, "shell": AlShellNode, "subdiv": AlSubdivNode,
-           "curve": AlCurveNode, "face": AlFaceNode, "mesh": AlMeshNode}[d["kind"]]
+           "curve": AlCurveNode, "face": AlFaceNode, "mesh": AlMeshNode, "camera": _OtherNode}[d["kind"]]
     w = cls.__new__(cls)
     w._d = d
     return w
@@ -364,6 +365,10 @@ class AlShellNode(AlDagNode):
 
 class AlCurveNode(AlDagNode):
     _type = AlObjectType.CurveNodeType
+
+
+class _OtherNode(AlDagNode):          # 占位：相机、灯光等“不是几何也不是组”的节点
+    _type = AlObjectType.CameraEyeType
 
 
 class AlFaceNode(AlDagNode):

@@ -1,8 +1,9 @@
 @echo off
 rem ============================================================================
-rem  run_diff.bat - compares two versions of a .wire file (no export yet).
+rem  run_diff.bat - compares two versions of a .wire file and exports the differences.
 rem  How to use: double-click this file, then follow the two questions.
-rem  The .wire files are only read, never changed or saved. No network access.
+rem  The two .wire files are only read, never changed. New files are written to the
+rem  output folder only: <new>_Diff.wire and <old>_Deleted.wire. No network access.
 rem  Results go to C:\amd_probe_out (plain English path on purpose).
 rem ============================================================================
 setlocal EnableExtensions
@@ -34,11 +35,12 @@ echo Old file : "%OLD%"
 echo New file : "%NEW%"
 echo Output   : "%OUT%"
 echo.
-"%EXE%" diff --old "%OLD%" --new "%NEW%" --out "%OUT%" --no-export
+"%EXE%" diff --old "%OLD%" --new "%NEW%" --out "%OUT%" --deleted-wire
 echo.
 echo ---------------------------------------------------------------------------
 echo Report: "%OUT%\diff_report_part1.txt"
 echo Open it with Notepad, select ALL the text, copy it and paste it back.
+echo Exported files (open them in Alias and VRED): "%OUT%\*_Diff.wire" and "%OUT%\*_Deleted.wire"
 echo ---------------------------------------------------------------------------
 if defined AMD_NO_PAUSE goto :end
 if exist "%OUT%\diff_report_part1.txt" start "" notepad "%OUT%\diff_report_part1.txt"

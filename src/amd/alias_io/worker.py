@@ -2,6 +2,7 @@
 """提取工作进程的入口（开发方案第 4 节：界面和计算进程不加载 Alias，由这个子进程去做）。
 
 用法:  python -m amd.alias_io.worker extract --wire 文件.wire --out 快照.amdsnap --work-dir 临时目录
+       python -m amd.alias_io.worker export --wire 新文件.wire --plan 计划.json --out 导出.wire --work-dir 临时目录
 
 每个进程只处理一个文件。标准输出每行一个 JSON：
   {"event": "progress", "stage": "open" | "read" | "mesh" | "write", "done": 数量, "total": 数量}
@@ -17,7 +18,7 @@ import os
 import sys
 import time
 
-from amd.alias_io import bootstrap, extract
+from amd.alias_io import bootstrap, extract, prune_export
 from amd.cache.cache import file_sha256
 from amd.model import store
 
@@ -81,6 +82,53 @@ def run_extract(args):
     return 0
 
 
+def run_export(args):
+    """剪枝导出：永远只打开副本，原文件不动；先存到纯英文临时路径，成功后再挪到目标位置。"""
+    import shutil
+    t0 = time.time()
+    with open(args.plan, "r", encoding="utf-8") as f:
+        plan = json.load(f)
+    kt = lambda s: tuple(int(x) for x in s.split("."))
+    keep = {kt(r["key"]): r["path"] for r in plan["keep"]}
+    tags = {kt(r["key"]): r["tag"] for r in plan["leaves"] if r.get("tag")}
+    if not keep:
+        raise bootstrap.AliasError("没有需要导出的对象")
+    want = (plan.get("source") or {}).get("source_sha256")
+    if want and file_sha256(args.wire) != want:
+        raise bootstrap.AliasError("这个文件和生成导出计划时用的不是同一个文件（内容不同）")
+    work = args.work_dir or os.path.dirname(os.path.abspath(args.out))
+    if bootstrap.needs_ascii_copy(work):
+        raise bootstrap.AliasError("临时目录 %s 含有中文或空格，Alias 无法使用。" % work)
+    os.makedirs(work, exist_ok=True)
+    src = os.path.join(work, "export_in_%d.wire" % os.getpid())
+    tmp = os.path.join(work, "export_out_%d.wire" % os.getpid())
+    shutil.copyfile(args.wire, src)
+    try:
+        A = bootstrap.start(args.alias_dir, args.product_key, args.product_version, args.fake_module)
+        _emit(event="progress", stage="open", done=0, total=0)
+        bootstrap.open_wire(A, src)
+        t_open = time.time() - t0
+        stats = prune_export.prune(A, keep, tags, plan.get("options") or {},
+                                   lambda done, total, stage: _emit(event="progress", stage=stage, done=done, total=total))
+        _emit(event="progress", stage="store", done=0, total=0)
+        t1 = time.time()
+        prune_export.save(A, tmp)
+        stats["store_seconds"] = time.time() - t1
+        os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
+        os.replace(tmp, args.out) if os.path.splitdrive(os.path.abspath(tmp))[0] == os.path.splitdrive(os.path.abspath(args.out))[0] \
+            else shutil.move(tmp, args.out)
+    finally:
+        for p in (src, tmp):
+            if os.path.exists(p):
+                os.remove(p)
+    stats["open_seconds"] = t_open
+    stats["output_bytes"] = os.path.getsize(args.out)
+    stats["total_seconds"] = time.time() - t0
+    stats["peak_memory_mb"] = peak_memory_mb()
+    _emit(event="done", stats=stats)
+    return 0
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="amd.alias_io.worker")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -94,12 +142,21 @@ def main(argv=None):
     ex.add_argument("--no-mesh", action="store_true", help="不做网格面积兜底")
     ex.add_argument("--no-limit", action="store_true", help="不读细分曲面的极限曲面")
     ex.add_argument("--fake-module", default="", help=argparse.SUPPRESS)
+    xp = sub.add_parser("export", help="按导出计划剪枝并另存")
+    xp.add_argument("--wire", required=True)
+    xp.add_argument("--plan", required=True)
+    xp.add_argument("--out", required=True)
+    xp.add_argument("--work-dir", default="")
+    xp.add_argument("--alias-dir", default="auto")
+    xp.add_argument("--product-key", default=bootstrap.DEFAULT_PRODUCT_KEY)
+    xp.add_argument("--product-version", default=bootstrap.DEFAULT_PRODUCT_VERSION)
+    xp.add_argument("--fake-module", default="", help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace")
     try:
-        return run_extract(args)
+        return run_export(args) if args.cmd == "export" else run_extract(args)
     except Exception as e:
         _emit(event="error", message="%s" % e if isinstance(e, bootstrap.AliasError) else "%s: %s" % (type(e).__name__, e))
         return 1

@@ -145,9 +145,15 @@ jobs:
           if errorlevel 1 exit /b 1
           findstr /c:"%SHORT%" "%RUNNER_TEMP%\amd_ec\extract_check_report_part1.txt"
           if errorlevel 1 exit /b 1
-          dist\amd\amd.exe diff --old smoke_demo.wire --new smoke_demo.wire --out "%RUNNER_TEMP%\amd_df" --no-export --fake-module tests\fakes\fake_alias_api_om.py --product-version 2027.1.0.F
+          python tests\fakes\fake_alias_api_om.py smoke_demo2.wire 23
           if errorlevel 1 exit /b 1
+          dist\amd\amd.exe diff --old smoke_demo2.wire --new smoke_demo.wire --out "%RUNNER_TEMP%\amd_df" --deleted-wire --fake-module tests\fakes\fake_alias_api_om.py --product-version 2027.1.0.F
+          if errorlevel 1 exit /b 1
+          type "%RUNNER_TEMP%\amd_df\diff_report_part1.txt"
           findstr /b /c:"D03 PASS" "%RUNNER_TEMP%\amd_df\diff_report_part1.txt"
+          if errorlevel 1 exit /b 1
+          findstr /b /c:"D05 PASS" "%RUNNER_TEMP%\amd_df\diff_report_part1.txt"
+
 
       - name: 整理要拷到部署机的文件夹
         run: |
@@ -176,3 +182,4 @@ jobs:
 # 2026-12-03：配对改进后重新打包
 # 2026-12-04：收敛判据调整后重新打包
 # 2026-12-04：配对校准（整体移动层、事后否决）后重新打包
+# 2026-12-04：加入导出（M4）后重新打包
