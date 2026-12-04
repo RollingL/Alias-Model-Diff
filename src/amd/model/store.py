@@ -208,6 +208,16 @@ def iter_nodes(path, with_geometry=True, kinds=None):
         db.close()
 
 
+def iter_outline(path):
+    """只读结构树的骨架：逐个给出 (NodeKey, 名称路径, 种类, 图层, 材质)，按提取顺序（上级在前）。界面用它建树，比读整条记录快得多。"""
+    db = _open(path)
+    try:
+        for k, names, kind, layer, shader in db.execute("SELECT key, names, kind, layer, shader FROM nodes ORDER BY id"):
+            yield tuple(int(x) for x in k.split(".")), tuple(json.loads(names)), kind, layer, shader
+    finally:
+        db.close()
+
+
 class Reader(object):
     """保持数据库连接，按 NodeKey 逐个读节点（带几何）。比较流程要读成千上万个节点，不能每次都重新打开文件。"""
 

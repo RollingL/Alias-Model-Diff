@@ -35,6 +35,7 @@ jobs:
     env:
       PYVER_INPUT: ${{ inputs.python_version }}
       PYTHONUTF8: "1"
+      QT_QPA_PLATFORM: offscreen
     steps:
       - uses: actions/checkout@v5
 
@@ -159,7 +160,18 @@ jobs:
           findstr /b /c:"D07 PASS" "%RUNNER_TEMP%\amd_df\diff_report_part1.txt"
           if errorlevel 1 exit /b 1
           dist\amd\amd.exe diag --run-dir "%RUNNER_TEMP%\amd_df" --node srf_22
+          if errorlevel 1 exit /b 1
+          dist\amd\amd.exe export --run-dir "%RUNNER_TEMP%\amd_df" --mode added --fake-module tests\fakes\fake_alias_api_om.py --product-version 2027.1.0.F
+          if errorlevel 1 exit /b 1
+          findstr /b /c:"D05 PASS" "%RUNNER_TEMP%\amd_df\export_report_part1.txt"
 
+      - name: PyInstaller 打包 AliasModelDiff.exe（图形界面；不带 numpy/scipy，计算都交给 amd.exe）
+        run: |
+          pyinstaller --noconfirm --clean --onedir --windowed --name AliasModelDiff \
+            --paths src --exclude-module alias_api_om --exclude-module numpy --exclude-module scipy \
+            --hidden-import amd.buildinfo src/amd/app/gui/main.py
+          ls dist/AliasModelDiff | head -20
+          du -sh dist/AliasModelDiff
 
       - name: 整理要拷到部署机的文件夹
         run: |
@@ -167,6 +179,8 @@ jobs:
           mkdir -p "stage/$NAME"
           cp -r dist/amd_probe "stage/$NAME/amd_probe"
           cp -r dist/amd "stage/$NAME/amd"
+          cp -r dist/AliasModelDiff "stage/$NAME/AliasModelDiff"
+          cp probes/start_gui.bat "stage/$NAME/"
           cp probes/probe_00_env.bat probes/run_probe.bat probes/run_probe2.bat probes/run_extract_check.bat probes/run_diff.bat probes/run_diag.bat "stage/$NAME/"
           mkdir -p "stage/$NAME/script_fallback"
           cp probes/amd_probe.py probes/amd_probe_buildinfo.py "stage/$NAME/script_fallback/"
@@ -176,6 +190,27 @@ jobs:
           printf 'commit=%s\npython=%s\nbuilt=%s\n' "$SHORT" "$PYVER" "$(date -u +%Y-%m-%dT%H:%MZ)" > "stage/$NAME/BUILD_INFO.txt"
           echo "NAME=$NAME" >> "$GITHUB_ENV"
           du -sh "stage/$NAME"
+
+      - name: 冒烟测试图形界面（按拷到部署机的目录结构：20 万节点的树；通过界面检测并导出一次）
+        shell: cmd
+        env:
+          AMD_FAKE_MODULE: ${{ github.workspace }}\tests\fakes\fake_alias_api_om.py
+          AMD_APP_DIR: ${{ runner.temp }}\gui_app
+          AMD_CACHE_DIR: ${{ runner.temp }}\gui_cache
+        run: |
+          start /wait "" "stage\%NAME%\AliasModelDiff\AliasModelDiff.exe" --self-test "%RUNNER_TEMP%\gui_selftest.txt" --run-dir "%RUNNER_TEMP%\amd_df" --diff "%CD%\smoke_demo2.wire" "%CD%\smoke_demo.wire" "%RUNNER_TEMP%\gui_out"
+          type "%RUNNER_TEMP%\gui_selftest.txt"
+          findstr /b /c:"GUI SELFTEST OK" "%RUNNER_TEMP%\gui_selftest.txt"
+          if errorlevel 1 exit /b 1
+          findstr /b /c:"gui_export: ok" "%RUNNER_TEMP%\gui_selftest.txt"
+
+      - name: 上传界面截图（只是给开发会话核对界面用，不拷到部署机）
+        uses: actions/upload-artifact@v4
+        with:
+          name: gui-screenshot
+          path: ${{ runner.temp }}/gui_selftest.png
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: 上传构建产物（下载下来就是一个 zip）
         uses: actions/upload-artifact@v4
@@ -190,3 +225,4 @@ jobs:
 # 2026-12-04：配对校准（整体移动层、事后否决）后重新打包
 # 2026-12-04：加入导出（M4）后重新打包
 # 2026-12-04：加入网页报告、缓存、诊断、并行比较（M5）后重新打包
+# 2026-12-04：加入图形界面（M6）后重新打包

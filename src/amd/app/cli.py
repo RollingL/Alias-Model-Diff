@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""命令行入口。目前有：
+"""命令行入口。目前有（另有 amd export、amd diag，见各自的函数说明）：
 
   amd worker extract ...        提取工作进程（内部使用，见 amd/alias_io/worker.py）
   amd diff --old 旧.wire --new 新.wire --out 目录 [--no-export]
@@ -386,8 +386,10 @@ def _write_reports(args, cfg, rep, res, out):
         c.fail_with(e, "写报告出错")
 
 
-def _export(args, cfg, rep, res, snaps, out):
-    """导出差异文件并自检（D04、D05）；配置里打开了的话再导出“已删除对象”文件（D06）。"""
+def _export(args, cfg, rep, res, snaps, out, selection=None):
+    """导出差异文件并自检（D04、D05）；配置里打开了的话再导出“已删除对象”文件（D06）。
+    selection 是界面传来的选择：{"manual": [NodeKey 字符串], "adjust": {NodeKey 字符串: 级数}, "parts_file": 路径,
+    "export": {导出配置里要改的项}}。"""
     from amd.export import pipeline, plan as P
     from amd.model import store
     from amd.parts import parts as PT
@@ -402,6 +404,16 @@ def _export(args, cfg, rep, res, snaps, out):
         ex["export_deleted_wire"] = True
     if args.color:
         ex["tag_diff_color"] = True
+    selection = selection or {}
+    for k, v in (selection.get("export") or {}).items():
+        if k not in ex:
+            raise ValueError("不认识的导出选项 %s" % k)
+        ex[k] = v
+    kt = lambda t: tuple(int(x) for x in t.split("."))
+    manual = [kt(k) for k in selection.get("manual") or []]
+    adjust = {kt(k): int(v) for k, v in (selection.get("adjust") or {}).items()}
+    if selection.get("parts_file"):
+        ex["parts_file"] = selection["parts_file"]
     base = ["--alias-dir", args.alias_dir, "--product-key", args.product_key, "--product-version", args.product_version]
     if args.fake_module:
         base += ["--fake-module", args.fake_module]
@@ -454,7 +466,7 @@ def _export(args, cfg, rep, res, snaps, out):
         if parts_file and os.path.isfile(parts_file):
             with open(parts_file, "r", encoding="utf-8") as fh:
                 defs = PT.PartDefs.from_json(fh.read())
-        plan = P.build_plan(new_snap, res, ex, defs)
+        plan = P.build_plan(new_snap, res, ex, defs, manual, adjust)
         tags = {}
         for t in plan.tags.values():
             tags[t] = tags.get(t, 0) + 1
@@ -472,6 +484,7 @@ def _export(args, cfg, rep, res, snaps, out):
         try:
             old_snap = store.read_snapshot(snaps[0], with_geometry=False)
             stem = os.path.splitext(os.path.basename(args.old))[0]
+            say("      导出已删除对象文件 ...")
             one(c6, None, args.old, P.build_deleted_plan(old_snap, res), stem + "_Deleted.wire", "deleted", "已删除对象")
         except Exception as e:
             c6.fail_with(e, "导出过程出错")
@@ -549,6 +562,8 @@ def cmd_diff(args):
                     except OSError:
                         pass
             res.meta["snapshots"] = list(snaps) if cache is not None or args.keep else []
+            res.meta["wires"] = {"old": os.path.abspath(args.old), "new": os.path.abspath(args.new)}
+            res.meta["tolerance_mm"] = cfg["tolerance"]["dist_mm"]
             res.save(os.path.join(out, "diff_result.json"))
             cnt, lv = res.counts(), res.meta["pair_levels"]
             paired = sum(lv.values())
@@ -611,6 +626,51 @@ def cmd_diff(args):
     return 0
 
 
+def cmd_export(args):
+    """按上一次比较的结果再导出一次（界面的“导出”按钮用它）：不重新读取、不重新比较。"""
+    from amd import config
+    from amd.diff import result as R
+    run_dir = os.path.abspath(args.run_dir)
+    out = os.path.abspath(args.out or run_dir)
+    os.makedirs(out, exist_ok=True)
+    if bootstrap.needs_ascii_copy(out):
+        say("输出目录不能含中文或空格：%s" % out)
+        return 2
+    cfg = config.load(args.config) if args.config else config.from_dict()
+    rep = textreport.Report("AMD-EXPORT", "amd %s" % VERSION, GIT_COMMIT, BUILD_TIME, config.config_hash(cfg))
+    c0 = rep.check("X01", "读取上一次比较的结果")
+    res, selection = None, {}
+    try:
+        res = R.DiffResult.load(os.path.join(run_dir, "diff_result.json"))
+        wires, snaps = res.meta.get("wires") or {}, res.meta.get("snapshots") or []
+        args.old, args.new = wires.get("old", ""), wires.get("new", "")
+        if args.selection:
+            with open(args.selection, "r", encoding="utf-8-sig") as fh:
+                selection = json.load(fh)
+        missing = [p for p in [args.new] + list(snaps) + ([args.old] if args.deleted_wire else []) if not os.path.isfile(p)]
+        if len(snaps) != 2 or not args.new:
+            c0.set("FAIL", "上一次比较没有留下快照（可能关掉了缓存），请重新检测")
+            res = None
+        elif missing:
+            c0.set("FAIL", "找不到文件（可能被移动或缓存被清理），请重新检测: %s" % missing[0])
+            res = None
+        else:
+            c0.set("PASS", "对象 %d 个" % len(res.items))
+    except Exception as e:
+        c0.fail_with(e, "读取出错")
+        res = None
+    if res is not None:
+        _export(args, cfg, rep, res, res.meta["snapshots"], out, selection)
+    paths = rep.write(out, "export_report")
+    say("")
+    for ck in rep.checks:
+        say("%s %s %s | %s" % (ck.cid, ck.status, ck.title, ck.summary))
+    say("")
+    say("报告: %s" % paths[0])
+    bad = [ck for ck in rep.checks if ck.status == "FAIL"]
+    return 1 if bad else 0
+
+
 def cmd_diag(args):
     """单个对象的诊断：读上一次比较的结果和快照缓存，生成一小段可以贴回来的文字。"""
     from amd import config
@@ -639,7 +699,10 @@ def main(argv=None):
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             try:
-                stream.reconfigure(errors="replace")
+                if os.environ.get("AMD_STDOUT_UTF8") == "1":          # 界面读我们的输出时统一用 UTF-8
+                    stream.reconfigure(encoding="utf-8", errors="replace")
+                else:
+                    stream.reconfigure(errors="replace")
             except Exception:
                 pass
     if argv[:1] == ["worker"]:
@@ -659,6 +722,19 @@ def main(argv=None):
     dg.add_argument("--run-dir", required=True, help="上一次比较的输出目录")
     dg.add_argument("--node", required=True, help="对象的名称路径（可以只给其中一段，只要能唯一确定）")
     dg.add_argument("--config", default="")
+    ex = sub.add_parser("export", help="按上一次比较的结果导出（不重新比较）")
+    ex.add_argument("--run-dir", required=True, help="上一次比较的输出目录")
+    ex.add_argument("--out", default="", help="导出文件放到哪个目录（纯英文路径），默认就是 --run-dir")
+    ex.add_argument("--selection", default="", help="界面生成的选择文件（手动勾选、逐项调整、零件文件、导出选项）")
+    ex.add_argument("--config", default="")
+    ex.add_argument("--mode", default="", choices=["", "all", "added", "modified", "manual"])
+    ex.add_argument("--granularity", default="", choices=["", "surface", "part"])
+    ex.add_argument("--deleted-wire", action="store_true")
+    ex.add_argument("--color", action="store_true")
+    ex.add_argument("--alias-dir", default="auto")
+    ex.add_argument("--product-key", default=bootstrap.DEFAULT_PRODUCT_KEY)
+    ex.add_argument("--product-version", default=bootstrap.DEFAULT_PRODUCT_VERSION)
+    ex.add_argument("--fake-module", default="", help=argparse.SUPPRESS)
     df = sub.add_parser("diff", help="比较两个版本的 .wire")
     df.add_argument("--old", required=True)
     df.add_argument("--new", required=True)
@@ -680,6 +756,8 @@ def main(argv=None):
     args = ap.parse_args(argv)
     if args.cmd == "diag":
         return cmd_diag(args)
+    if args.cmd == "export":
+        return cmd_export(args)
     if args.cmd == "pool-check":
         from amd.diff import run as diff_run
         ok = diff_run.pool_check()
