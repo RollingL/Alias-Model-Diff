@@ -13,6 +13,8 @@ import numpy as np
 
 
 FLAT_MM = 1e-9             # 一次迭代里距离的减小量低于这个值（毫米）就认为已经算完
+SETTLED_MM = 1e-4          # 迭代次数用完时，最后一步距离的减小量不超过这个值（容差的 1%）也算收敛：
+                           # 部署机实测，这类点是参数在尖点附近来回滑动，距离早已不变（中位 4e-8 mm）
 STATS = {"unconverged": 0, "on_edge": 0, "dec": [], "move": [], "dist": []}
 
 
@@ -196,6 +198,7 @@ class Surface(object):
             u[act], v[act] = nu_, nv_
             S[act], Su[act], Sv[act], d2[act] = newS, newSu, newSv, newd2
             done[act[(moved < tol) | ~improved | flat]] = True
+        done |= last_dec <= SETTLED_MM
         if not done.all():                            # 留下诊断数字，自检报告里用
             bad = ~done
             STATS["unconverged"] += int(bad.sum())

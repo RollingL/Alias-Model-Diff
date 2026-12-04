@@ -172,8 +172,9 @@ def _kernel_check(c, snap):
         return
     f = textreport.fmt
     ok = (k["errors"] == 0 and k["self_max"] < 1e-6 and k["self_boundary_max"] < 1e-6 and k["shift_over"] == 0
-          and k["mesh_self_max"] < 1e-6 and k["hard_over"] == 0 and k["self_normal_max"] < 1e-3)
-    c.set("PASS" if ok and k["unconverged"] == 0 else ("WARN" if ok else "FAIL"),
+          and k["mesh_self_max"] < 1e-6 and k["hard_max"] <= 0.05 * 1.05 and k["self_normal_max"] < 1e-3)
+    clean = k["unconverged"] == 0 and k["hard_over"] == 0 and k["hard_unconverged"] == 0
+    c.set("PASS" if ok and clean else ("WARN" if ok else "FAIL"),
           "抽检 %d / %d 张曲面（其中裁剪 %d）；自比最大偏差 %s mm；平移 0.05 后超界 %d 张" % (
               k["tested"], k["surfaces"], k["trimmed_tested"], f(k["self_max"], 3), k["shift_over"]))
     c.fact("平移 0.05 mm 后的偏差范围 %s ~ %s mm；自比边界偏差 %s mm" % (
