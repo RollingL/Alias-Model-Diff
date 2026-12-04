@@ -330,6 +330,18 @@ def _histogram(values, tol):
     return "  ".join("%s: %d" % (a, b) for a, b in zip(labels, counts))
 
 
+def _l3_table(stats):
+    """按形状配对的那些对：相似度 × （最大偏差 / 对象大小）的分布，用来校准门槛。"""
+    sb, rb = [0.5, 0.6, 0.7, 0.8, 0.9], [0.0, 0.001, 0.01, 0.05, 0.1, 0.2, 0.5]
+    rows = []
+    for i, lo in enumerate(sb):
+        hi = sb[i + 1] if i + 1 < len(sb) else 1.01
+        sel = [d / max(z, 1e-9) for s_, d, z, _ in stats if lo <= s_ < hi]
+        cnt = [sum(1 for r in sel if r >= rb[k] and (k + 1 == len(rb) or r < rb[k + 1])) for k in range(len(rb))]
+        rows.append("相似度%.1f~: %s" % (lo, "/".join(map(str, cnt))))
+    return "按形状配对：偏差占对象大小的比例（档位 %s 起）各有几对 | %s" % ("、".join("%g" % r for r in rb), "  ".join(rows))
+
+
 def cmd_diff(args):
     from amd import config
     from amd.diff import result as R
@@ -378,8 +390,10 @@ def cmd_diff(args):
             res.save(os.path.join(out, "diff_result.json"))
             cnt, lv = res.counts(), res.meta["pair_levels"]
             paired = sum(lv.values())
-            c2.set("PASS", "配对 %d 对（指纹相同 %d，同位置同名 %d，按形状 %d）；新增 %d，删除 %d" % (
-                paired, lv.get("L1", 0), lv.get("L2", 0), lv.get("L3", 0), cnt[R.ADDED], cnt[R.DELETED]))
+            c2.set("PASS", "配对 %d 对（指纹相同 %d，同位置同名 %d，整体移动 %d，按形状 %d）；新增 %d，删除 %d" % (
+                paired, lv.get("L1", 0), lv.get("L2", 0), lv.get("LM", 0), lv.get("L3", 0), cnt[R.ADDED], cnt[R.DELETED]))
+            c2.fact("按形状配上、但差别太大而拆成“删除 + 新增”的: %d 对" % res.meta.get("split_pairs", 0))
+            c2.fact(_l3_table(res.meta.get("l3_stats") or []))
             c2.fact("只统计数量、不比较的对象: %s" % json.dumps(res.meta["count_only"], sort_keys=True))
             c2.fact("配对用时 %s 秒；配对加比较共 %s 秒" % (f(res.meta["seconds"]["match"], 4), f(time.time() - t1, 4)))
             c3.set("PASS", "  ".join("%s %d" % (R.STATUS_ZH[s], cnt[s]) for s in R.STATUSES))

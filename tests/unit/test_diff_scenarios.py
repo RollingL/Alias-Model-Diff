@@ -91,3 +91,78 @@ def test_pieces_of_a_divided_surface_are_paired_by_their_visible_part():
     for it in (left, right):
         assert it.status == R.TRIM_MODIFIED and 0.2 < it.max_dev < 0.45, (it.status, it.max_dev, it.note)   # 边界挪了 0.3 mm
         assert R.RENAMED not in it.flags                # 只有自动编号不同，不算改名
+
+
+def _leaf(key, names, s, shift=(0.0, 0.0, 0.0)):
+    from amd.geom.fingerprint import compute_derived
+    from amd.model.snapshot import NodeRecord, translation
+    m = translation(*shift)
+    return compute_derived(NodeRecord(key, names, "surface", surfaces=[s], local_matrix=m, global_matrix=m))
+
+
+def _grp(key, names):
+    from amd.model.snapshot import NodeRecord
+    return NodeRecord(key, names, "group")
+
+
+def test_objects_moved_as_a_whole_are_paired_by_local_fingerprint():
+    # 一整组被挪了 0.2 mm，组名和对象名后面的自动编号全变了，其中三件还是一模一样的复制件。
+    # 以前只能“按形状”去猜，还会标“配对不确定”；现在局部指纹相同就直接配上，结论是“位置修改”。
+    import copy
+    import random
+    rng = random.Random(5)
+    uniq = [G.rand_surface(rng) for _ in range(3)]
+    clone = G.rand_surface(rng, size=20.0)
+    old, new = [_grp((0,), ("node#1",))], [_grp((0,), ("node#9",))]
+    for i, s in enumerate(uniq):
+        old.append(_leaf((0, i), ("node#1", "srf_%d#%d" % (i, i)), copy.deepcopy(s), (0.0, 0.0, 30.0 * i)))
+        new.append(_leaf((0, i), ("node#9", "srf_%d#%d" % (i, i + 50)), copy.deepcopy(s), (0.2, 0.0, 30.0 * i)))
+    for i in range(3):
+        old.append(_leaf((0, 3 + i), ("node#1", "bolt#%d" % i), copy.deepcopy(clone), (200.0 + 25.0 * i, 0.0, 0.0)))
+        new.append(_leaf((0, 5 - i), ("node#9", "bolt#%d" % (70 + i)), copy.deepcopy(clone), (200.2 + 25.0 * i, 0.0, 0.0)))
+    new[1:] = sorted(new[1:], key=lambda n: n.key)
+    res = run.diff_nodes(old, new, CFG)
+    assert res.meta["pair_levels"] == {"LM": 6}
+    for it in res.items:
+        assert it.status == R.MOVED and abs(it.max_dev - 0.2) < 1e-6 and R.NEEDS_REVIEW not in it.flags, (it.status, it.note)
+    bolts = {it.old_path: it.new_path for it in res.items if "bolt" in it.old_path}
+    assert bolts == {"node#1/bolt#%d" % i: "node#9/bolt#%d" % (70 + i) for i in range(3)}      # 每个复制件配的是离它最近的那个
+
+
+def test_shape_pair_with_a_huge_difference_becomes_deleted_plus_added():
+    # 同一个位置上换了一张差别很大的面（一个角翘起 40 mm，面本身只有 100 mm 见方）：不应该报成“几何修改”
+    import copy
+    import random
+    s = G.rand_surface(random.Random(6))
+    t = copy.deepcopy(s)
+    c = t.cv(0, 0)
+    t.set_cv(0, 0, (c[0], c[1], c[2] + 40.0, c[3]))
+    old = [_grp((0,), ("a",)), _leaf((0, 0), ("a", "surface#1"), s)]
+    new = [_grp((0,), ("b",)), _leaf((0, 0), ("b", "surface#2"), t)]
+    res = run.diff_nodes(old, new, CFG)
+    assert sorted(it.status for it in res.items) == [R.ADDED, R.DELETED]
+    assert res.meta["split_pairs"] == 1 and all("不当作同一个对象" in it.note for it in res.items)
+    small = copy.deepcopy(s)
+    small.set_cv(0, 0, (c[0], c[1], c[2] + 4.0, c[3]))                 # 只翘起 4 mm：还是同一张面，报“几何修改”
+    res = run.diff_nodes(old, [new[0], _leaf((0, 0), ("b", "surface#2"), small)], CFG)
+    assert [it.status for it in res.items] == [R.GEOMETRY_MODIFIED] and res.meta["split_pairs"] == 0
+
+
+def test_ambiguous_shape_pair_is_not_flagged_when_geometry_confirms_it():
+    # 两张叠在一起的相同的面，新版本里各改了一点点。谁配谁分不清，但偏差只有 0.05 mm 左右，
+    # 几何本身已经说明配得没问题，不需要人工复核。
+    import copy
+    import random
+    s = G.rand_surface(random.Random(7))
+
+    def bumped(d):
+        t = copy.deepcopy(s)
+        c = t.cv(0, 0)
+        t.set_cv(0, 0, (c[0], c[1], c[2] + d, c[3]))
+        return t
+    old = [_grp((0,), ("a",)), _leaf((0, 0), ("a", "surface#1"), bumped(0.0)), _leaf((0, 1), ("a", "surface#2"), bumped(0.001))]
+    new = [_grp((0,), ("b",)), _leaf((0, 0), ("b", "surface#3"), bumped(0.05)), _leaf((0, 1), ("b", "surface#4"), bumped(0.06))]
+    res = run.diff_nodes(old, new, CFG)
+    assert res.meta["pair_levels"] == {"L3": 2}
+    for it in res.items:
+        assert it.status == R.GEOMETRY_MODIFIED and R.NEEDS_REVIEW not in it.flags and it.confidence < 0.1, (it.status, it.note)

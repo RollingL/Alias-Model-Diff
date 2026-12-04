@@ -20,7 +20,7 @@ DEFAULTS = {
     "tolerance": {"dist_mm": 0.01, "angle_deg": 0.1, "boundary_mm": 0.01, "fingerprint_quantum_mm": 1e-6},
     "sampling": {"per_span": 4, "max_spacing_mm": 2.0, "refine_band": [0.5, 1.0], "refine_factor": 4},
     "matching": {
-        "search_radius_factor": 0.5, "min_score": 0.5, "review_margin": 0.1,
+        "search_radius_factor": 0.5, "min_score": 0.5, "review_margin": 0.1, "split_ratio": 0.2,
         "weights": {"bbox_iou": 0.30, "centroid": 0.25, "area": 0.20, "axes": 0.10, "name": 0.05, "coarse_dev": 0.10},
         "auto_name_pattern": "^(surface|curve|shell|subdiv|node|group)#?\\d+$",
     },
@@ -86,7 +86,7 @@ def validate(cfg):
     band = cfg["sampling"]["refine_band"]
     if not (isinstance(band, list) and len(band) == 2 and 0 <= band[0] < band[1]):
         raise ConfigError("sampling.refine_band 应该是 [下限, 上限]")
-    for key in ("search_radius_factor", "min_score", "review_margin"):
+    for key in ("search_radius_factor", "min_score", "review_margin", "split_ratio"):
         _num(cfg, "matching", key, lo=0.0)
     w = cfg["matching"]["weights"]
     if set(w) != set(DEFAULTS["matching"]["weights"]) or abs(sum(w.values()) - 1.0) > 1e-9:

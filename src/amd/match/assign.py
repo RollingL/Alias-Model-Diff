@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """配对（开发方案第 6.2 节）：把旧文件和新文件里的对象一一对应起来。
 
-L1 指纹相同 → L2 位置（所在组 + 名称）相同 → L3 空间候选 + 相似度 + 匈牙利算法 → 剩下的是新增 / 删除。
+L1 指纹相同 → L2 位置（所在组 + 名称）相同 → LM 局部指纹相同（整体被移动）→ L3 空间候选 + 相似度 + 匈牙利算法 → 剩下的是新增 / 删除。
 只用节点的属性（指纹、包围盒、质心、名称），不读几何。所有结果都排序，相同输入得到相同输出。
 """
 from __future__ import annotations
@@ -17,13 +17,14 @@ from amd.match import similarity as S
 from amd.model.snapshot import GEOMETRY_KINDS
 
 LOOSE_SCORE = 0.3            # L2 里自动名对象还要满足的宽松相似度
+LOCAL_BUCKET_MAX = 2000      # 局部指纹相同的对象多于这个数时不在 LM 层处理（留给 L3）
 
 
 @dataclass
 class Pair:
     old: object
     new: object
-    level: str                               # "L1" / "L2" / "L3"
+    level: str                               # "L1" / "L2" / "LM" / "L3"
     score: float = 1.0
     confidence: float = 1.0                  # 最优分数 − 次优分数；L1、L2 记 1.0
 
@@ -120,6 +121,30 @@ def _l2(olds, news, parent_map, auto_pattern, weights):
     return pairs
 
 
+def _lm(olds, news):
+    """局部指纹（控制点用局部坐标，含裁剪）相同：同一个对象被整体移动了。
+    一边一个就直接配；有好几个一模一样的（复制件），按质心距离总和最小来分配——它们彼此完全相同，
+    谁配谁结论都一样，所以不算“配对不确定”。"""
+    bo, bn = {}, {}
+    for nodes, d in ((olds, bo), (news, bn)):
+        for n in nodes:
+            if n.fp_local and n.centroid_world:
+                d.setdefault((n.kind, n.fp_local), []).append(n)
+    pairs = []
+    for k in sorted(set(bo) & set(bn)):
+        a, b = sorted(bo[k], key=lambda n: n.key), sorted(bn[k], key=lambda n: n.key)
+        if len(a) == 1 and len(b) == 1:
+            pairs.append(Pair(a[0], b[0], "LM"))
+            continue
+        if max(len(a), len(b)) > LOCAL_BUCKET_MAX:
+            continue
+        D = np.linalg.norm(np.array([n.centroid_world for n in a])[:, None, :]
+                           - np.array([n.centroid_world for n in b])[None, :, :], axis=2)
+        ri, ci = linear_sum_assignment(D)
+        pairs += [Pair(a[r], b[c], "LM") for r, c in zip(ri, ci)]
+    return pairs
+
+
 def _l3(olds, news, factor, min_score, weights):
     cand = C.spatial_candidates(olds, news, factor)
     scored = {}
@@ -175,6 +200,8 @@ def match(old_nodes, new_nodes, matching_cfg=None, kinds=GEOMETRY_KINDS, describ
     res.pairs += _l1(olds, news)
     ro, rn = rest()
     res.pairs += _l2(ro, rn, _group_map(res.pairs, og, ng), auto, weights)
+    ro, rn = rest()
+    res.pairs += _lm(ro, rn)
     ro, rn = rest()
     if describe is not None and ro and rn:
         describe(ro, rn)
